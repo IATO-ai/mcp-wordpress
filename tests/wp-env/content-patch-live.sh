@@ -40,6 +40,7 @@ export PW_AUTHOR=$(W wp user application-password create author live-patch-$STAM
 export PW_CONTRIBUTOR=$(W wp user application-password create contributor live-patch-$STAMP --porcelain)
 export ADMIN_ID=$(W wp user get admin --field=ID)
 export CONTRIBUTOR_ID=$(W wp user get contributor --field=ID)
+W wp eval-file wp-content/plugins/mcp-wordpress/tests/wp-env/allow-connections.php >/dev/null # 1.23.0: a new credential needs permissions.
 python3 -I "$REPO/tests/wp-env/content-patch-live.py"
 rc=$?
 cleanup

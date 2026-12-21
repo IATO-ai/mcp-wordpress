@@ -41,4 +41,5 @@ export KEY=$(W wp option get iato_mcp_key)
 export PW_ADMIN=$(W wp user application-password create admin live-plugins-$stamp --porcelain)
 export SEO_POST=$(W wp post create --post_type=post --post_status=publish --post_author=1 --post_title="rollback-plugins seo post $stamp" --porcelain)
 W wp option delete iato_mcp_redirects >/dev/null
+W wp eval-file wp-content/plugins/mcp-wordpress/tests/wp-env/allow-connections.php >/dev/null # 1.23.0: a new credential needs permissions.
 python3 -I tests/wp-env/rollback-plugins-live.py

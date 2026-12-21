@@ -101,6 +101,8 @@ class IATO_MCP_Setup_Wizard {
 		$site_name = sanitize_text_field( get_bloginfo( 'name' ) );
 		$profile   = admin_url( 'profile.php#application-passwords-section' );
 		$nonce     = wp_create_nonce( 'iato_mcp_wizard' );
+		// 1.23.0: an Application Password does nothing here until it has a preset.
+		$connections_link = '<a href="' . esc_url( IATO_MCP_Connections_Admin::url() ) . '">' . esc_html__( 'Settings > IATO MCP > Connections', 'iato-mcp' ) . '</a>';
 
 		// Claude Desktop / Cursor / Cline / Zed config snippet for stdio clients.
 		// Uses `mcp-remote` (the real npm package that bridges remote HTTP MCP to stdio).
@@ -154,7 +156,16 @@ class IATO_MCP_Setup_Wizard {
 				</h2>
 				<p class="iato-method-subhead"><?php esc_html_e( 'No credentials required — OAuth handles the handshake.', 'iato-mcp' ); ?></p>
 				<p>
-					<?php esc_html_e( 'In Claude, click Add Connector, paste the URL above, and click Connect. You will be redirected to your WordPress site to authorize the connection. Done.', 'iato-mcp' ); ?>
+					<?php esc_html_e( 'In Claude, click Add Connector, paste the URL above, and click Connect. You will be redirected to your WordPress site, where you choose what the connection may do and approve it. Done.', 'iato-mcp' ); ?>
+				</p>
+				<p>
+					<?php
+					printf(
+						/* translators: %s: link to the Connections tab */
+						esc_html__( 'To connect twice, for example once with full access and once for a scheduled agent, give the second connection an address of its own under %s.', 'iato-mcp' ),
+						$connections_link // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped where it is built.
+					);
+					?>
 				</p>
 			</div>
 
@@ -170,6 +181,15 @@ class IATO_MCP_Setup_Wizard {
 							/* translators: %s: link to WP user profile Application Passwords section */
 							esc_html__( 'Generate a WordPress Application Password from %s.', 'iato-mcp' ),
 							'<a href="' . esc_url( $profile ) . '" target="_blank" rel="noopener">' . esc_html__( 'your profile → Application Passwords', 'iato-mcp' ) . '</a>'
+						);
+						?>
+					</li>
+					<li>
+						<?php
+						printf(
+							/* translators: %s: link to the Connections tab */
+							esc_html__( 'Choose what it may do under %s. Until then, IATO MCP refuses it.', 'iato-mcp' ),
+							$connections_link // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped where it is built.
 						);
 						?>
 					</li>
@@ -206,6 +226,15 @@ class IATO_MCP_Setup_Wizard {
 							/* translators: %s: link to WP user profile Application Passwords section */
 							esc_html__( 'Generate a WordPress Application Password from %s.', 'iato-mcp' ),
 							'<a href="' . esc_url( $profile ) . '" target="_blank" rel="noopener">' . esc_html__( 'your profile → Application Passwords', 'iato-mcp' ) . '</a>'
+						);
+						?>
+					</li>
+					<li>
+						<?php
+						printf(
+							/* translators: %s: link to the Connections tab */
+							esc_html__( 'Choose what it may do under %s. Until then, IATO MCP refuses it.', 'iato-mcp' ),
+							$connections_link // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped where it is built.
 						);
 						?>
 					</li>

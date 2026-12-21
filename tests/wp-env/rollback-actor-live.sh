@@ -72,4 +72,5 @@ export FIXTURE=$(W wp eval-file wp-content/plugins/mcp-wordpress/tests/wp-env/cr
 echo "users: admin=$ADMIN_ID editor=$EDITOR_ID author=$AUTHOR_ID key_owner=$KEY_OWNER"
 echo "fixtures: author_draft=$AUTHOR_DRAFT admin_page=$ADMIN_PAGE admin_post=$ADMIN_POST cat=$CAT tag=$TAG menu_item=$MENU_ITEM"
 echo "elementor: $FIXTURE"
+W wp eval-file wp-content/plugins/mcp-wordpress/tests/wp-env/allow-connections.php >/dev/null # 1.23.0: a new credential needs permissions.
 python3 -I "$REPO/tests/wp-env/rollback-actor-live.py"

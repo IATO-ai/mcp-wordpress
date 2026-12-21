@@ -107,11 +107,11 @@ final class IATO_MCP_Media_Chunks {
 		}
 
 		self::cleanup();
-		$open = self::open_for( $user_id );
+		$open = self::open_uploads();
 		if ( count( $open ) >= self::MAX_OPEN ) {
 			return new WP_Error(
 				'too_many_uploads',
-				sprintf( 'This user has %d unfinished uploads. Finish one, or wait: they are removed after an hour with no activity.', count( $open ) ),
+				sprintf( 'This connection has %d unfinished uploads. Finish one, or wait: they are removed after an hour with no activity.', count( $open ) ),
 				[ 'open_uploads' => $open ]
 			);
 		}
@@ -132,6 +132,7 @@ final class IATO_MCP_Media_Chunks {
 		$upload_id = bin2hex( random_bytes( 16 ) );
 		$session   = [
 			'user_id'        => $user_id,
+			'connection'     => IATO_MCP_Connections::current_key(), // 1.23.0
 			'filename'       => $filename,
 			'mime_type'      => (string) $args['mime_type'],
 			'total_bytes'    => $total,
@@ -463,14 +464,28 @@ final class IATO_MCP_Media_Chunks {
 		return $removed;
 	}
 
-	/** @return string[] The unfinished uploads a user has. */
-	private static function open_for( int $user_id ): array {
+	/**
+	 * Is this upload this request's? It belongs to the user and, since 1.23.0, to the
+	 * connection that started it: two connections can share a user. One started before the
+	 * update names no connection, and is left to those without limits.
+	 */
+	private static function is_mine( array $session ): bool {
+		if ( (int) $session['user_id'] !== (int) get_current_user_id() ) {
+			return false;
+		}
+		return isset( $session['connection'] )
+			? $session['connection'] === IATO_MCP_Connections::current_key()
+			: IATO_MCP_Connection_Policy::FULL === ( IATO_MCP_Connections::current()['policy']['preset'] ?? '' );
+	}
+
+	/** @return string[] This connection's unfinished uploads. The limit is per connection, so one cannot keep another from uploading. */
+	private static function open_uploads(): array {
 		$folder = self::existing_folder();
 		$open   = [];
 		foreach ( null === $folder ? [] : (array) scandir( $folder ) as $file ) {
 			$upload_id = substr( (string) $file, -5 ) === '.json' ? substr( (string) $file, 0, -5 ) : '';
 			$session   = self::is_upload_id( $upload_id ) ? self::read( $folder, $upload_id ) : null;
-			if ( null !== $session && 'open' === $session['state'] && (int) $session['user_id'] === $user_id ) {
+			if ( null !== $session && 'open' === $session['state'] && self::is_mine( $session ) ) {
 				$open[] = $upload_id;
 			}
 		}
@@ -488,7 +503,7 @@ final class IATO_MCP_Media_Chunks {
 	}
 
 	/**
-	 * An upload belongs to the user who started it. Anyone else gets the answer a
+	 * An upload belongs to the connection that started it. Anyone else gets the answer a
 	 * made-up ID gets.
 	 *
 	 * @return array{0:string,1:string,2:array}|WP_Error
@@ -496,7 +511,7 @@ final class IATO_MCP_Media_Chunks {
 	private static function find( mixed $upload_id ): array|WP_Error {
 		$folder  = self::existing_folder();
 		$session = null !== $folder && self::is_upload_id( $upload_id ) ? self::read( $folder, $upload_id ) : null;
-		if ( null === $session || (int) $session['user_id'] !== (int) get_current_user_id() ) {
+		if ( null === $session || ! self::is_mine( $session ) ) {
 			return self::not_found();
 		}
 		return [ $folder, $upload_id, $session ];

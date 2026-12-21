@@ -12,7 +12,7 @@ export WPENV_SVC="${WPENV_SVC:-cli}"
 W() { npx @wordpress/env run "$WPENV_SVC" "$@" 2>/dev/null </dev/null | grep -v '^ℹ' | grep -v '^✔' | grep -v '^$'; }
 
 cleanup() {
-	W wp eval '$b=get_option("iato_test_post_dates_backup");if(is_array($b)){update_option("timezone_string",$b["tz"]);update_option("gmt_offset",$b["offset"]);update_option("permalink_structure",$b["permalinks"]);update_option("iato_mcp_key_owner",$b["owner"]);flush_rewrite_rules(false);delete_option("iato_test_post_dates_backup");}' >/dev/null
+	W wp eval '$b=get_option("iato_test_post_dates_backup");if(is_array($b)){update_option("timezone_string",$b["tz"]);update_option("gmt_offset",$b["offset"]);update_option("permalink_structure",$b["permalinks"]);update_option("iato_mcp_key_owner",$b["owner"]);$GLOBALS["wp_rewrite"]->init();flush_rewrite_rules(false);delete_option("iato_test_post_dates_backup");}' >/dev/null
 	for id in $(W wp post list --post_type=post,page --post_status=any,trash --s=post-dates-live --format=ids | tr ' ' '\n'); do W wp post delete "$id" --force >/dev/null; done
 	for id in $(W wp user list --search='post-dates-live*' --field=ID); do W wp user delete "$id" --yes >/dev/null; done
 	W wp role delete iato-dates-no-publish >/dev/null
@@ -50,6 +50,7 @@ $wpdb->insert($wpdb->prefix."iato_mcp_oauth_clients",["client_id"=>"live-dates-c
 $wpdb->insert($wpdb->prefix."iato_mcp_oauth_grants",["grant_id"=>"live-dates-grant","client_id"=>"live-dates-client","user_id"=>$uid,"redirect_uri"=>"http://localhost/cb","granted_at"=>$now]);
 $wpdb->insert($wpdb->prefix."iato_mcp_oauth_tokens",["kind"=>"access","token_hash"=>hash("sha256",$token),"grant_id"=>"live-dates-grant","client_id"=>"live-dates-client","user_id"=>$uid,"redirect_uri"=>"http://localhost/cb","granted_at"=>$now,"created_at"=>$now,"expires_at"=>gmdate("Y-m-d H:i:s",time()+3600)]);
 echo $token;')
+W wp eval-file wp-content/plugins/mcp-wordpress/tests/wp-env/allow-connections.php >/dev/null # 1.23.0: a new credential needs permissions.
 python3 -I "$REPO/tests/wp-env/post-dates-live.py"
 rc=$?
 cleanup

@@ -422,7 +422,7 @@ for i in range(6):
     r = start(SMALL, f'open-{i}.png', who='editor')
     if refused(r, 'too_many_uploads'):
         break
-record('five open uploads per user, and it lists them', refused(r, 'too_many_uploads') and 5 == len(r.get('open_uploads', [])), r)
+record('five open uploads per connection, and it lists them', refused(r, 'too_many_uploads') and 5 == len(r.get('open_uploads', [])), r)
 EDITORS = r.get('open_uploads', [])
 OLD = EDITORS[0]
 php(f"$d=wp_upload_dir(null,false)['basedir'].'/iato-mcp-tmp';touch(\"$d/{OLD}.part\",time()-3700);touch(\"$d/{OLD}.json\",time()-3700);echo 1;")

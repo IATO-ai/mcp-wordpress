@@ -47,4 +47,5 @@ export FIXTURE=$(W wp eval-file wp-content/plugins/mcp-wordpress/tests/wp-env/cr
 export FIXTURE_AUTHOR=$(W wp eval-file wp-content/plugins/mcp-wordpress/tests/wp-env/create-sanitize-fixture.php author --user=author | tail -1)
 echo "fixture: $FIXTURE"
 echo "author fixture: $FIXTURE_AUTHOR"
+W wp eval-file wp-content/plugins/mcp-wordpress/tests/wp-env/allow-connections.php >/dev/null # 1.23.0: a new credential needs permissions.
 python3 -I "$REPO/tests/wp-env/elementor-sanitize-live.py"

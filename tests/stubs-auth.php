@@ -14,14 +14,19 @@ final class IATO_Test_Auth_State {
 	public static array $set_current_user_calls = [];
 	/** @var array<string,mixed> capability resolution per cap for the current user */
 	public static array $call_log = [];
+	public static array $log_seen = [];
 	public static bool $logged_in = false;
+	/** How often wp_get_current_user() was called: that is when WordPress checks a password. */
+	public static int $asked_for_user = 0;
 
 	public static function reset(): void {
 		self::$users                  = [];
 		self::$current_user_id        = 0;
 		self::$set_current_user_calls = [];
 		self::$call_log               = [];
+		self::$log_seen               = [];
 		self::$logged_in              = false;
+		self::$asked_for_user         = 0;
 	}
 }
 
@@ -48,14 +53,16 @@ if ( ! class_exists( 'WP_User' ) ) {
 if ( ! class_exists( 'WP_REST_Request' ) ) {
 	class WP_REST_Request {
 		private array $headers;
-		public function __construct( array $headers = [] ) {
+		private string $route;
+		public function __construct( array $headers = [], string $route = '/iato-mcp/v1/message' ) {
 			$this->headers = array_change_key_case( $headers, CASE_LOWER );
+			$this->route   = $route;
 		}
 		public function get_header( string $name ): ?string {
 			return $this->headers[ strtolower( $name ) ] ?? null;
 		}
 		public function get_route(): string {
-			return '/iato-mcp/v1/message';
+			return $this->route;
 		}
 	}
 }
@@ -94,6 +101,7 @@ if ( ! function_exists( 'get_current_user_id' ) ) {
 }
 if ( ! function_exists( 'wp_get_current_user' ) ) {
 	function wp_get_current_user(): WP_User {
+		++IATO_Test_Auth_State::$asked_for_user;
 		return new WP_User( IATO_Test_Auth_State::$current_user_id );
 	}
 }
@@ -162,6 +170,17 @@ if ( ! class_exists( 'IATO_MCP_Call_Log' ) ) {
 	class IATO_MCP_Call_Log {
 		public static function record( array $fields ): void {
 			IATO_Test_Auth_State::$call_log[] = $fields;
+		}
+		public static function count(): int {
+			return count( IATO_Test_Auth_State::$call_log );
+		}
+		/** Same rule as the real one, keyed without the address (tests have none). */
+		public static function once_a_minute( string $event ): bool {
+			if ( isset( IATO_Test_Auth_State::$log_seen[ $event ] ) ) {
+				return false;
+			}
+			IATO_Test_Auth_State::$log_seen[ $event ] = true;
+			return true;
 		}
 	}
 }

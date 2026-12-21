@@ -529,6 +529,10 @@ class IATO_MCP_Change_Receipt {
 		if ( class_exists( 'IATO_MCP_Cache' ) ) {
 			IATO_MCP_Cache::note_write( $target_type, $post_id, $field, $before, $after );
 		}
+		// 1.23.0: what a connection creates belongs to it.
+		if ( class_exists( 'IATO_MCP_Connection_Policy' ) ) {
+			IATO_MCP_Connection_Policy::note_created( $post_id, $target_type, $field );
+		}
 
 		// Retention: if the daily cleanup of old Elementor page copies is overdue
 		// (WP-Cron not running), run one batch at the end of this request.

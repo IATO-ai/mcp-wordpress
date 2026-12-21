@@ -239,12 +239,16 @@ else:
     record('purging the whole site', r.get('cache', {}).get('scope') == 'all', r.get('cache'))
 
     print('# popups and sections')
-    p1 = create('popup one', 'popup', conditions=GENERAL, status='publish')
-    p2 = create('popup two', 'popup', conditions=GENERAL, status='publish')
-    record('popups keep conditions in the same cache', in_cache('popup', p1['id']) and in_cache('popup', p2['id']), cache_option())
-    record('two on Entire Site do not compete', 'overlap_warnings' not in p2, p2)
-    for x in (p2, p1):
-        undo(x['change_receipt'])
+    p0 = create('popup', 'popup', dry_run=True)
+    if refused(p0, 'unknown_template_type'):
+        print('  SKIP  Elementor Pro offers no popups here: its licence is not active')  # Pro registers them only with one.
+    else:
+        p1 = create('popup one', 'popup', conditions=GENERAL, status='publish')
+        p2 = create('popup two', 'popup', conditions=GENERAL, status='publish')
+        record('popups keep conditions in the same cache', in_cache('popup', p1['id']) and in_cache('popup', p2['id']), cache_option())
+        record('two on Entire Site do not compete', 'overlap_warnings' not in p2, p2)
+        for x in (p2, p1):
+            undo(x['change_receipt'])
     sec = create('section', 'section')
     r = set_conditions(sec['id'], GENERAL)
     record('a section has no location, so conditions are refused', refused(r, 'conditions_not_supported'), r)

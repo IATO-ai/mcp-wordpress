@@ -130,6 +130,30 @@ final class ToolSchemaParityTest extends TestCase {
 		}
 	}
 
+	/** 1.23.0: a connection's limits are checked on the post the handler will write to, so both must read the same argument. */
+	public function test_a_connections_limits_look_at_the_argument_the_handler_reads(): void {
+		$writes   = ( new ReflectionClass( IATO_MCP_Connection_Policy::class ) )->getConstant( 'WRITE_TOOLS' );
+		$report   = self::report();
+		$compared = 0;
+		foreach ( $writes as $tool => $target ) {
+			$this->assertArrayHasKey( $tool, $report, 'a tool that no longer exists' );
+			$names = [
+				'post'      => array_slice( (array) $target, 1 ),
+				'alt_text'  => [ 'id', 'attachment_id', 'post_id', 'element_id' ],
+				'new_media' => [ 'attach_to_post' ],
+				'rows'      => [ 'updates' ],
+				'upload'    => [ 'upload_id' ],
+				'new_post'  => [ 'post_type', 'status', 'author', 'date', 'date_gmt' ],
+			][ $target[0] ?? '' ] ?? [];
+			$this->assertSame( [], array_values( array_diff( $names, $report[ $tool ]['read'] ) ), "{$tool}: checked but never read" );
+			if ( 'post' === ( $target[0] ?? '' ) ) {
+				$this->assertSame( [], array_values( array_diff( array_intersect( [ 'id', 'post_id' ], $report[ $tool ]['read'] ), $names ) ), "{$tool}: read but not checked" );
+			}
+			$compared += count( $names );
+		}
+		$this->assertGreaterThan( 25, $compared );
+	}
+
 	public function test_every_read_the_reader_cannot_follow_is_explained(): void {
 		$seen  = [];
 		$unexplained = [];

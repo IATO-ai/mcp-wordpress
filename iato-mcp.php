@@ -3,7 +3,7 @@
  * Plugin Name: IATO MCP
  * Plugin URI:  https://iato.ai/wordpress-mcp
  * Description: Connect Claude and other AI clients to your WordPress site to fix SEO and edit Elementor pages and menus, with a rollback for every change.
- * Version:     1.22.0
+ * Version:     1.23.0
  * Author:      IATO
  * Author URI:  https://iato.ai
  * License:     GPL-2.0-or-later
@@ -17,7 +17,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'IATO_MCP_VERSION', '1.22.0' );
+define( 'IATO_MCP_VERSION', '1.23.0' );
 define( 'IATO_MCP_FILE', __FILE__ );
 define( 'IATO_MCP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'IATO_MCP_URL', plugin_dir_url( __FILE__ ) );
@@ -62,6 +62,10 @@ require_once IATO_MCP_DIR . 'includes/class-rollback.php';
 require_once IATO_MCP_DIR . 'includes/class-rollback-conflict.php';
 require_once IATO_MCP_DIR . 'includes/class-receipt-retention.php';
 require_once IATO_MCP_DIR . 'includes/class-oauth-store.php';
+require_once IATO_MCP_DIR . 'includes/class-connection-store.php';
+require_once IATO_MCP_DIR . 'includes/class-connection-policy.php';
+require_once IATO_MCP_DIR . 'includes/class-connections.php';
+require_once IATO_MCP_DIR . 'includes/class-connections-admin.php';
 require_once IATO_MCP_DIR . 'includes/class-schema.php';
 require_once IATO_MCP_DIR . 'includes/class-oauth.php';
 require_once IATO_MCP_DIR . 'includes/tools-selection.php';
@@ -168,6 +172,9 @@ function iato_mcp_init() {
 	IATO_MCP_Preview_Link::init();
 	IATO_MCP_Page_Assets_Admin::init();
 	IATO_MCP_Page_Script::init();
+	IATO_MCP_Connections::init();
+	IATO_MCP_Connection_Policy::init();
+	IATO_MCP_Connections_Admin::init();
 	iato_mcp_maybe_run_migrations();
 }
 add_action( 'plugins_loaded', 'iato_mcp_init' );
@@ -227,6 +234,9 @@ function iato_mcp_maybe_run_migrations() {
 	// 1.16.0: a site with a table problem retries the repair, at most hourly.
 	// Healthy sites have no health option and do no work here.
 	IATO_MCP_Schema::maybe_repair();
+	// 1.23.0: while the tables for connections could not be made, their first policies
+	// are still to come.
+	IATO_MCP_Connections::retry_seed();
 
 	if ( version_compare( $db_version, IATO_MCP_VERSION, '<' ) ) {
 		update_option( 'iato_mcp_db_version', IATO_MCP_VERSION, false );
@@ -643,6 +653,7 @@ function iato_mcp_activate() {
 	// reactivations run only the steps the site has not seen.
 	IATO_MCP_Schema::run();
 	IATO_MCP_Schema::maybe_repair( true );
+	IATO_MCP_Connections::retry_seed();
 	update_option( 'iato_mcp_show_wizard', true );
 
 	// Clear stale suggestion generation transients so a fresh install/update
@@ -665,6 +676,7 @@ function iato_mcp_deactivate() {
 	IATO_MCP_Receipt_Retention::unschedule();
 	IATO_MCP_Media_Chunks::unschedule();
 	IATO_MCP_Element_Cache_Guard::unschedule();
+	IATO_MCP_Connections::unschedule();
 	// 1.21.0: page scripts stop with the plugin; cached pages must not keep them.
 	IATO_MCP_Page_Script::purge_all();
 }

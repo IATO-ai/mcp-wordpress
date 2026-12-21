@@ -73,6 +73,7 @@ W wp user get editor --field=ID >/dev/null 2>&1 || W wp user create editor edito
 STAMP=$(date +%s)
 export PW_ADMIN=$(W wp user application-password create admin live-restructure-$STAMP --porcelain)
 export PW_EDITOR=$(W wp user application-password create editor live-restructure-$STAMP --porcelain)
+W wp eval-file wp-content/plugins/mcp-wordpress/tests/wp-env/allow-connections.php >/dev/null # 1.23.0: a new credential needs permissions.
 python3 -I "$REPO/tests/wp-env/restructure-live.py"
 rc=$?
 cleanup

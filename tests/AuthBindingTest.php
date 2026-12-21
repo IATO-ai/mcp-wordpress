@@ -23,6 +23,10 @@ final class AuthBindingTest extends TestCase {
 		];
 	}
 
+	protected function tearDown(): void {
+		IATO_Test_Connection_Store::reset(); // authenticate() says which connection a request is
+	}
+
 	private function reset_auth_statics(): void {
 		$ref = new ReflectionClass( IATO_MCP_Auth::class );
 		foreach ( [ 'authenticated' => false, 'authenticated_user' => null, 'legacy_unbound' => false, 'kses_locked' => false, 'rejection_logged' => false, 'site_key_full_access' => false, 'credential' => [], 'token_refused' => false, 'oauth_token_cache' => [], 'unfiltered_html_allowed' => false ] as $name => $value ) {

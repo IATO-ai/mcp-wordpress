@@ -24,6 +24,7 @@
    - [Tier 6 — Semantic Helpers](#tier-6--semantic-helpers)
    - [Atomic (Editor V4) writes (1.14.0)](#atomic-editor-v4-writes-1140)
    - [Content patches (1.22.0)](#content-patches-1220)
+   - [Connection permissions (1.23.0)](#connection-permissions-1230)
 4. [Backwards Compatibility](#backwards-compatibility)
 5. [Phased Rollout](#phased-rollout)
 6. [Regression Fixtures](#regression-fixtures)
@@ -158,6 +159,8 @@ The existing `dry_run` flag — already supported by `tool-page-builder`, `tool-
 | `meta_key_too_long` | 1.16.0: over 255 characters, which the column cannot store | — |
 | `invalid_meta_key` | Empty; since 1.16.0 also a key holding a backslash, which WordPress removes before looking the key up | — |
 | `dry_run_unsupported` | 1.16.0: `dry_run` passed to a tool that does not declare it. The tool is not run | — |
+| `connection_*` | 1.23.0: the connection's own permissions refuse the call. See [Connection permissions](#connection-permissions-1230) | — |
+| `invalid_arguments` | 1.23.0: `arguments` is not a JSON object | — |
 | `reserved_shortcode` | 1.15.1: the arguments of a tool that writes contain `[elementor-element`, a shortcode Elementor reserves for its own cache. The call is refused before the tool runs. Read tools may search for it | — |
 
 The atomic codes come back as an `isError` result whose text is JSON: `{ error, message, element_id?, ... }`.
@@ -709,6 +712,35 @@ Capped at 50 entries, then `… and N more`. `sanitized_report` can come without
 **Errors** (JSON, through `IATO_MCP_Server::refusal()`): `invalid_patch_ops`, `invalid_patch_op` (`op_index`), `patch_no_match` (`op_index`, `op`, `field`, `matches: 0`, `hint?`), `patch_multiple_matches` (`matches`, `match_contexts` ≤ 5, `matches_counted_up_to` past 1,000), `revision_conflict` (`current_revision`), `idempotency_replay`, `elementor_active` (`use_tools`), `beaver_builder_active`, `existing_markup_would_be_removed` (`removed_tags`, `removed_attributes`, `removed_css`: sanitising the post as it stands would remove them; `allow_markup_removal: true` proceeds and reports `existing_markup_removed`).
 
 **`update_post` `return`.** `full` (default) or `minimal`: minimal slims the change receipts and gives a dry run's `would_change` content, title and excerpt as `{bytes, sha256}` (`value_digest()`). A call with `content` returns `content_hash_before`, `content_hash_after`, `bytes_before`, `bytes_after` in either mode.
+
+---
+
+## Connection permissions (1.23.0)
+
+Each connection (an OAuth authorization, an Application Password, the site key) has one policy, set in wp-admin. No tool reads or writes it. A policy only removes access.
+
+**Order of a call.** The credential is valid (401 otherwise); the policy can be read and the connection is not paused; the tool is on for the site (`Unknown tool`, a JSON-RPC error, as before); the tool is on the connection's list; then, under Drafts only and Publish and lock, for the target: the WordPress capability, ownership, post type, lock, arguments, and last the publish rules and the daily limit. All of it runs before the handler, and the same for `dry_run`.
+
+**Refusals** are `isError` results whose text is JSON: `{ error, message, reason, target_id? }`. The message tells the agent to stop and report. `POST /iato-mcp/v1/rollback` applies the same policy and answers 403 with the same codes.
+
+| Code | `reason` |
+|---|---|
+| `connection_paused` | `paused` |
+| `connection_tool_not_allowed` | `not_on_list`, `no_target` (the tool does not write to one post), `post_type`, `author`, `meta_key`, `shows_unpublished` (a preview link) |
+| `connection_not_owner` | `not_created_here` (a write), `not_published` (a read). An ID that does not exist gets the same answer |
+| `connection_post_locked` | `published`, `image_in_use`, `in_trash`, `shows_unattached` (an upload that a live post's `[gallery id="0"]` would show) |
+| `connection_publish_not_allowed` | `preset`, `status`, `future_date`, `shows_unpublished` |
+| `connection_daily_limit` | `daily_limit` |
+| `connection_policy_invalid` | `missing`, `damaged`, `ended`, `no_preset` (a new Application Password), `no_application_password` (Basic auth from another plugin) |
+| `connection_busy` | `busy`, with `retry: true`: another write by this connection is running. Send the call again. Not logged as a refusal |
+
+**What a post shows from elsewhere.** A post whose content or Elementor data has `[gallery id]` for images of no post or of an unpublished one, or Elementor Pro's `[elementor-template id]` for a template that is not published, cannot be published by a limited connection (`shows_unpublished`): the live post would change with later uploads, or show somebody's draft.
+
+**Reads under Drafts only and Publish and lock.** Published content and what the connection created. Posts with a password, revisions of other posts and unpublished posts answer like an ID that does not exist. `get_posts` and `search_posts` count only what the connection can read, and `slug_conflict` names the other post only if it can.
+
+**Discovery.** `tools/list` returns the tools the connection can use now. `initialize` instructions are written for the connection: they name only its tools, its limits and, for a limited one, the order to write a post in. A paused connection keeps its list. One without readable permissions gets an empty list and instructions saying why.
+
+**Addresses.** `/iato-mcp/v1/message/<label>` answers as `/iato-mcp/v1/message` does, for any label of 1 to 40 lowercase letters, digits and hyphens, with no hyphen first or last. The label grants nothing. For OAuth each address is a resource of its own: a 401 names `/.well-known/oauth-protected-resource/wp-json/iato-mcp/v1/message/<label>`, whose `resource` is that address, and a token works only where it was approved. A client that sends no `resource` gets a connection for the plain address.
 
 ---
 

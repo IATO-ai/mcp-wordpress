@@ -50,7 +50,7 @@ IATO_MCP_Server::register_tool(
 			'order'          => 'DESC',
 		];
 
-		$query  = new WP_Query( $query_args );
+		$query  = IATO_MCP_Connection_Policy::query( $query_args );
 		$posts  = [];
 		$hidden = 0;
 
@@ -81,7 +81,7 @@ IATO_MCP_Server::register_tool(
 			'total_pages' => (int) $query->max_num_pages,
 			'page'        => $page,
 		];
-		if ( $hidden > 0 ) {
+		if ( $hidden > 0 && ! IATO_MCP_Connection_Policy::limits_this_call() ) {
 			$result['hidden'] = $hidden; // matched the query but not readable by this caller
 		}
 
@@ -112,15 +112,21 @@ IATO_MCP_Server::register_tool(
 			$post = get_post( absint( $args['id'] ) );
 		} elseif ( ! empty( $args['slug'] ) ) {
 			$slug  = sanitize_text_field( $args['slug'] );
-			$found = get_posts( [
+			$lookup = [
 				'name'           => $slug,
 				'post_type'      => [ 'post', 'page' ],
 				'post_status'    => 'any',
 				'posts_per_page' => 1,
-			] );
-			$post = $found[0] ?? null;
+			];
+			$found = IATO_MCP_Connection_Policy::limits_this_call() ? IATO_MCP_Connection_Policy::query( $lookup )->posts : get_posts( $lookup );
+			$post  = $found[0] ?? null;
 		}
 
+		// 1.23.0: a connection with post limits is not told which posts exist that it may not read.
+		$refusal = IATO_MCP_Connection_Policy::refuse_lookup( $post );
+		if ( null !== $refusal ) {
+			return $refusal;
+		}
 		if ( ! $post ) {
 			return new WP_Error( 'not_found', 'Post not found.' );
 		}
@@ -1088,7 +1094,9 @@ IATO_MCP_Server::register_tool(
 		$search   = sanitize_text_field( $args['query'] );
 		$per_page = min( absint( $args['per_page'] ?? 20 ), 100 );
 
-		$query = new WP_Query( [
+		// 1.23.0: WordPress leaves posts with a password out of a search only for visitors, so
+		// a connection with post limits could find out what is in them by guessing.
+		$query = IATO_MCP_Connection_Policy::query( [
 			'post_type'      => [ 'post', 'page' ],
 			'post_status'    => 'publish',
 			's'              => $search,

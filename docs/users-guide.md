@@ -62,6 +62,16 @@
 
 IATO MCP works with any MCP-enabled AI client: Claude Desktop, Cursor, VS Code with GitHub Copilot, and others.
 
+### Recommended setup for scheduled agents
+
+Give Claude one connector to each site: a restricted one, for your scheduled agents.
+
+1. In Claude, add a custom connector at the plain address, `https://yoursite.com/wp-json/iato-mcp/v1/message` ([Option B](#option-b-add-custom-connector-oauth)).
+2. On the approval screen, choose **Drafts only** or **Publish and lock** ([Connection Permissions](#connection-permissions)).
+3. Give your scheduled tasks that connector.
+
+For your own full access, use a client that can send a fixed `Authorization` header, such as Claude Code or Cursor, with an Application Password ([Option C](#option-c-application-password)), or work in wp-admin. That avoids two connectors to one site in Claude.
+
 ### Option A: Paste the JSON Config (Simplest)
 
 1. Go to **Settings → IATO MCP** in your WordPress admin.
@@ -90,9 +100,22 @@ The config looks like this:
 2. Enter your site URL (e.g., `https://yoursite.com`).
 3. Claude Desktop discovers the MCP server automatically via OAuth metadata.
 4. Log in to your WordPress admin when prompted.
-5. Approve the permissions on the authorization screen.
+5. On the authorization screen, choose what the connection may do (it starts on **Drafts only**), then approve it.
 
-This method uses OAuth 2.1 with PKCE — no manual key copying required. Each connection gets its own token (not the API key), acts as the administrator who approved it, and can be revoked on its own under **Settings → IATO MCP → Connected OAuth clients**. A connection stays valid for 180 days, then asks for approval again.
+This method uses OAuth 2.1 with PKCE — no manual key copying required. Each connection gets its own token (not the API key), acts as the administrator who approved it, and can be revoked on its own under **Settings → IATO MCP → Connections**. A connection stays valid for 180 days, then asks for approval again. Approving again makes a new connection: it starts as Drafts only, and it cannot edit the drafts of the earlier one.
+
+### Option C: Application Password
+
+For clients that can send a fixed `Authorization` header, such as Claude Code, Cursor and other clients with a config file. Create one under **Users → Profile**, then open **Settings → IATO MCP → Connections** and choose its permissions. Until you do, every call is refused (`connection_policy_invalid`).
+
+The client sends `Authorization: Basic` followed by the base64 of `username:application password`. For Claude Code:
+
+```
+claude mcp add --transport http wordpress https://yoursite.com/wp-json/iato-mcp/v1/message \
+  --header "Authorization: Basic $(printf '%s' 'username:xxxx xxxx xxxx xxxx xxxx xxxx' | base64)"
+```
+
+An agent that runs on such a client can use an Application Password too. Make the password for a WordPress user of its own, for example with the Author role, and choose **Drafts only** or **Publish and lock** for it. The agent then acts as that user: its posts show that user as their author, and the role limits it as well as the preset. A password has no end date. Revoke it on the user's profile, or pause it on the Connections tab.
 
 ### MCP Endpoint
 
@@ -103,6 +126,18 @@ POST https://yoursite.com/wp-json/iato-mcp/v1/message
 ```
 
 Each request is a standard HTTP POST — no long-lived connections or WebSockets needed.
+
+### An address with a name (fallback)
+
+If a client must connect to one site twice and refuses a second connector at the same address, give the second one an address with a name of 1 to 40 lowercase letters, digits and hyphens:
+
+```
+https://yoursite.com/wp-json/iato-mcp/v1/message/agent
+```
+
+The name is only a name: it gives no access, and nothing has to be registered first. The **Connections** tab has a field that builds the address for you. An OAuth connection works only at the address it was approved for. The site API key and Application Passwords work at any of them.
+
+Some clients may not complete sign-in at a second address. If that happens, use the [recommended setup](#recommended-setup-for-scheduled-agents) above. [Troubleshooting](#claude-says-couldnt-register-with-sign-in-service-or-a-connector-never-finishes) shows how far sign-in got.
 
 ---
 
@@ -123,6 +158,46 @@ Content written through MCP is filtered the way WordPress filters a non-administ
 `<style>` and `<script>` elements are removed whole, contents included, on WordPress 6.5 or later. `<svg>` is removed like any other disallowed tag. If CSS or a script's text would still stay on the page, for example from an unclosed `<style>` tag, the report warns about it. To keep them in Elementor HTML widgets, turn on **Allow inline SVG and style blocks in HTML widgets for administrators** (see [Caching and HTML widgets](#caching-and-html-widgets)).
 
 The generic `update_post_meta` tool cannot write Elementor's own data (`_elementor_data`, caches, CSS); the Elementor tools are the way to edit pages, and the error says which one to use.
+
+### Connection Permissions
+
+**Settings → IATO MCP → Connections** (1.23.0) lists every connection that can reach this site: each OAuth connection, each Application Password, and the site API key. For each you see its name and address, the WordPress user it acts as, its preset, when it was last used, when it ends, and its status.
+
+Click a connection to change it. Start with a preset, save, then adjust the tools:
+
+| Preset | Can do | Cannot do |
+|---|---|---|
+| **Full access** | Everything that is on for the site, as far as the WordPress user allows | Nothing new is blocked |
+| **Read only** | Use read tools | Any change |
+| **Drafts only** | Create posts as drafts, edit its own drafts, upload images | Publish, schedule, or edit anything else |
+| **Publish and lock** | The same, plus publish its own posts, up to a number per day | Change a post once it is live |
+
+A preset only takes access away. The tool switches under **Tools** and the WordPress user's own role still apply.
+
+**Drafts only and Publish and lock**
+
+- They write only to posts and images that connection created. The post's author does not matter, and neither does sharing a WordPress user with another connection.
+- They handle posts only, not pages. They cannot choose the author or set a future date.
+- They read published content and what they created themselves. Other people's drafts, private posts and posts with a password are left out, and they are not told that those exist.
+- Once one of their posts is published, scheduled or private, whoever did it, it is locked for that connection: content, title, slug, status, excerpt, date, SEO fields, categories, featured image, Elementor data, and the alt text of the images it uses. Turning it back into a draft does not unlock it. Correct it in WordPress or with a Full access connection.
+- They cannot publish a post with the shortcode `[gallery id="0"]`, which shows every image that belongs to no post, or with `[elementor-template]` for a template that is not published.
+- If you add `create_preview_link`, anyone who has the link can see the draft without signing in.
+- **Posts per day** (Publish and lock) starts at 1. The day follows the site's time zone.
+- **Meta keys** is the list of post meta that `update_post_meta` may write when you add that tool. It starts with `_yoast_wpseo_primary_category`.
+- For sites that build posts in Elementor, add `get_elementor_data` and `update_elementor_data`.
+- Tools that do not write to one post, such as `rollback`, menus, redirects, site settings and templates, are shown but cannot be added.
+
+**Good to know**
+
+- A change applies from the next call. If the tool list changed, also reconnect the AI client so it loads the new list.
+- **Pause** refuses every call and keeps the permissions. **Resume** needs no reconnect.
+- **Recent refusals** shows what was refused: the time, the tool, the post and the reason. The plugin keeps refusals for 90 days and never stores what the call tried to write.
+- Tools added in later versions start off for every connection except Full access.
+- Regenerating the site API key keeps its permissions.
+- An Application Password with any preset but Full access works with IATO MCP only. WordPress's own REST API and XML-RPC refuse it, because the limits could not be applied there.
+- Connections that existed when you updated to 1.23.0 have Full access. After a new install, the site API key has Full access and every Application Password needs a preset.
+
+This limits what a misled agent can do. It cannot tell whether a post is true, or what the agent does outside WordPress.
 
 ### Connected OAuth clients
 
@@ -463,7 +538,7 @@ For an image over about 3 KB:
 2. **`media_upload_chunk`**: `upload_id`, `index` (from 0) and `data`, the chunk's bytes in base64, up to about 3 KB decoded and 4 KB at most. Every chunk must be the size of the first, except the last. Optionally `chunk_sha256`. Sending a chunk again with the same contents is safe.
 3. **`media_upload_finish`**: `upload_id`, and optionally `defer_subsizes`. Checks the total size, the `sha256` and the image, creates the attachment and returns what `create_media` returns, with a receipt. If it times out, call it again: it returns the same result and does not upload twice. If the earlier call stopped part way, the response has `recovered` and a warning, and any missing image sizes are made in the background.
 
-An upload belongs to the user who started it, and each user can have five open. One with no activity for an hour is removed. A `checksum_mismatch` or `invalid_image` at the finish removes the upload, so start again.
+An upload belongs to the connection that started it, and each connection can have five open. One with no activity for an hour is removed. A `checksum_mismatch` or `invalid_image` at the finish removes the upload, so start again.
 
 **Capability:** `upload_files`
 
@@ -972,8 +1047,26 @@ You'll see this error when using bridge or sync tools without an IATO API key. G
 - Verify the `Authorization: Bearer <key>` header is being sent correctly.
 - If using OAuth, try disconnecting and reconnecting through the Custom Connector flow. A connection that was revoked, that expired (180 days), or whose approving administrator was deleted or demoted answers 401 until it is approved again.
 
+### A call is refused with a code that starts with `connection_`
+
+The connection has limits. The message says which one, and the **Connections** tab lists recent refusals.
+
+| Code | Meaning |
+|---|---|
+| `connection_paused` | An administrator paused it |
+| `connection_tool_not_allowed` | The tool, post type, author or meta key is not allowed for it |
+| `connection_not_owner` | The post or image was not created by this connection |
+| `connection_post_locked` | The post is or was live, or is in the Trash, or the image is used by such a post |
+| `connection_publish_not_allowed` | It may not publish, the post would be scheduled, or the post has a gallery or Elementor template shortcode that shows something unpublished |
+| `connection_daily_limit` | It has published its number of posts for today |
+| `connection_policy_invalid` | It has no permissions yet, or they cannot be read. Choose a preset on the Connections tab. |
+| `connection_busy` | Another change by this connection is still running. Send the call again. |
+
+If the client uses Basic authentication from another plugin, `connection_policy_invalid` means it has to change to a WordPress Application Password or OAuth.
+
 ### Tools not appearing in AI client
 
+- Check the connection's preset under **Settings → IATO MCP → Connections**: a client sees only the tools it can use. A new Application Password with no preset sees none.
 - Confirm the plugin is activated in WordPress.
 - Check **Settings → IATO MCP** — disabled tools won't appear in the tool list.
 - Bridge/sync tools only load when an IATO API key is configured.
@@ -993,12 +1086,35 @@ You'll see this error when using bridge or sync tools without an IATO API key. G
 
 Check `cache` in the tool's response. If `purged` is not `true`, or `notes` names a cache, purge that cache by hand. A CDN or host cache is out of IATO's reach. If `detected` is empty and the page is still stale, a cache IATO does not know is in front of the site: use the `iato_mcp_after_cache_purge` action to purge it automatically.
 
-### Connection works in config but not via Custom Connector
+### Claude says "Couldn't register with sign-in service", or a connector never finishes
 
-- Your site must be accessible over HTTPS for OAuth to work.
-- Check that `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` return valid JSON responses.
-- Some security plugins may block the OAuth endpoints — whitelist `/oauth/*` paths (`register`, `authorize`, `token`, `revoke`).
-- Claude registers a new OAuth client on every fresh connection. Registration is limited to 10 per source address per 10 minutes and 100 per site per hour; behind a proxy that forwards every request from one address, the first limit applies to the whole site (a developer can raise it with the `iato_mcp_oauth_registration_limits` filter).
+Claude shows one message for most sign-in failures, so look at what reached the site. **Settings → IATO MCP → Diagnostics** logs each step of signing in, and the Details column names the address and the reason:
+
+| Row | What happened |
+|---|---|
+| `auth` · `iato_mcp_no_credentials` | The client reached the MCP address and has not signed in yet. Every new connection starts like this. |
+| `oauth` · `register` | The client registered. An error row gives the reason, such as `rate_limited`. |
+| `oauth` · `consent_login` | The browser was sent to the WordPress login. |
+| `oauth` · `consent_shown` | The approval screen was shown. |
+| `oauth` · `grant` | You approved the connection. |
+| `oauth` · `token` | The client exchanged the approval for a token. An error row gives the reason. |
+| `auth` · `iato_mcp_token_wrong_address` | A token was sent to an address it was not approved for, such as a token for `/message/agent` sent to `/message`. |
+
+The last row tells you where to look:
+
+- **No row at all.** The request did not reach WordPress. A firewall, CDN or security plugin blocked it. Let these paths through, for every visitor and without a cache: `/.well-known/oauth-protected-resource` and the paths under it, `/.well-known/oauth-authorization-server`, `/oauth/` (`register`, `authorize`, `token`, `revoke`) and `/wp-json/iato-mcp/`. Claude connects from Anthropic's servers over IPv4, not from your computer.
+- **`register` with `rate_limited`.** Claude registers a new client on every attempt, and registration is limited to 10 per address in 10 minutes and 100 per site in an hour. Wait for the time the row gives, then add the connector again. Behind a proxy that sends every request from one address, the first limit applies to the whole site. A developer can raise both with the `iato_mcp_oauth_registration_limits` filter.
+- **`grant` and no `token` row after it.** The site never received the token request. A refused one would appear as a `token` error. Check the firewall and CDN as above, then remove the connector in Claude and add it again. If it is a second connector to the same site, note that some clients may not complete sign-in at a second address. If that happens, use the [recommended setup](#recommended-setup-for-scheduled-agents) above.
+- **`token` with success, but the connector still fails.** The site issued the token. Claude waits about 10 seconds for it, so check whether the site is slow to answer `/oauth/token`.
+
+Rows for requests that have not signed in (no credentials, the login redirect, refused registrations and token requests) are logged once a minute per address and step, so scanners cannot push the rest out of the log.
+
+**Page caches and CDNs.** The plugin tells page caches not to store these answers: it sends `Cache-Control: no-store`, LiteSpeed Cache's own no-cache header, and `DONOTCACHEPAGE`. A cache in front of WordPress that ignores them, or one that stored a 404 while the plugin was being installed or updated, can still break sign-in. LiteSpeed Cache, for example, keeps a 404 for an hour. After installing or updating the plugin, purge all caches, including the CDN or host cache, and exclude the paths above from them.
+
+Also check:
+
+- The site must be reachable over HTTPS.
+- `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` should return JSON in a browser.
 - If your site's address in Settings → General is `http://` but visitors reach it over `https://` (a TLS-terminating proxy), the plugin accepts the https resource and records it in Diagnostics.
 
 ---

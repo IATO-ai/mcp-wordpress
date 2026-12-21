@@ -36,6 +36,9 @@ delete_option( 'iato_mcp_receipt_prune_last' );
 wp_clear_scheduled_hook( 'iato_mcp_prune_receipts' );
 wp_clear_scheduled_hook( 'iato_mcp_element_cache_sweep' );
 wp_clear_scheduled_hook( 'iato_mcp_media_chunks_cleanup' );
+wp_clear_scheduled_hook( 'iato_mcp_connections_cleanup' );
+delete_option( 'iato_mcp_connections_seeded' );
+delete_option( 'iato_mcp_connections_seed_pending' );
 
 // Chunked uploads still in progress.
 $iato_mcp_uploads = wp_upload_dir( null, false );
@@ -68,9 +71,17 @@ $wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}iato_mcp_oauth_tokens" );
 $wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}iato_mcp_oauth_clients" );
 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange -- Uninstall cleanup: drop our own custom tables.
 $wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}iato_mcp_oauth_grants" );
+// 1.23.0: connection permissions, what each connection created, and refused calls.
+foreach ( [ 'iato_mcp_connections', 'iato_mcp_connection_objects', 'iato_mcp_refusals' ] as $iato_mcp_table ) {
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Uninstall cleanup: drop our own custom tables.
+	$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}{$iato_mcp_table}" );
+}
 // OAuth registration rate-limit counters.
 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Uninstall bulk delete of our own transient keys; delete_transient() cannot do pattern matching.
 $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_transient_iato_mcp_oauth_reg_%' OR option_name LIKE '_transient_timeout_iato_mcp_oauth_reg_%'" );
+// Call log: requests that have not signed in, logged once a minute (1.23.0).
+// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Uninstall bulk delete of our own transient keys; delete_transient() cannot do pattern matching.
+$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_transient_iato_mcp_log_seen_%' OR option_name LIKE '_transient_timeout_iato_mcp_log_seen_%'" );
 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange -- Uninstall cleanup: drop our own custom tables.
 $wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}iato_change_receipts" );
 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange -- Uninstall cleanup: drop our own custom tables.

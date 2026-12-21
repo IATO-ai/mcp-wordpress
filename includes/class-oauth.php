@@ -55,6 +55,12 @@ class IATO_MCP_OAuth {
 	];
 	/** Hosts that may use plain http redirect URIs (RFC 8252 loopback, plus localhost for Claude Code). */
 	public const LOOPBACK_HOSTS = [ 'localhost', '127.0.0.1', '[::1]' ];
+	/**
+	 * A label in an MCP address, /iato-mcp/v1/message/<label> (1.23.0): 1 to 40 lowercase
+	 * letters, digits and hyphens. It is only a name, for clients that refuse two
+	 * connectors with the same address, and grants nothing.
+	 */
+	public const LABEL_PATTERN = '[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?';
 	/** Registration accepts at most this many redirect URIs. */
 	public const MAX_REDIRECT_URIS = 10;
 
@@ -76,9 +82,10 @@ class IATO_MCP_OAuth {
 
 		// Path-aware protected resource metadata (RFC 9728 §3.1): clients that
 		// get no WWW-Authenticate pointer try /.well-known/oauth-protected-resource/
-		// <mcp path> before the root document. Both describe the same resource.
+		// <mcp path> before the root document. Both describe the same resource, unless
+		// the path ends in a label: that is a resource of its own.
 		if ( '.well-known/oauth-protected-resource' === $path || str_starts_with( $path, '.well-known/oauth-protected-resource/' ) ) {
-			self::json_response( self::resource_metadata() );
+			self::json_response( self::resource_metadata( self::label_of_route( $path ) ?? '' ) );
 		}
 
 		switch ( $path ) {
@@ -111,16 +118,38 @@ class IATO_MCP_OAuth {
 		return home_url();
 	}
 
-	/** Canonical resource URI of the MCP server (RFC 8707 §2). */
-	public static function canonical_resource(): string {
-		return rest_url( 'iato-mcp/v1/message' );
+	/** Canonical resource URI of the MCP server (RFC 8707 §2), or of its address with this label. */
+	public static function canonical_resource( string $label = '' ): string {
+		return rest_url( 'iato-mcp/v1/message' ) . ( '' !== $label ? '/' . $label : '' );
+	}
+
+	/**
+	 * The label at the end of an MCP address: '' for the plain one, null when the path is
+	 * not the MCP address at all.
+	 *
+	 * @param string $path A REST route, or the path of a discovery document.
+	 */
+	public static function label_of_route( string $path ): ?string {
+		if ( 1 !== preg_match( '~(?:^|/)iato-mcp/v1/message(?:/(' . self::LABEL_PATTERN . '))?/?$~Di', $path, $found ) ) {
+			return null;
+		}
+		return strtolower( $found[1] ?? '' );
+	}
+
+	/** Where a client that got a 401 finds the Protected Resource Metadata of the address it used. */
+	public static function metadata_url( string $label = '' ): string {
+		$url = home_url( '/.well-known/oauth-protected-resource' );
+		if ( '' === $label ) {
+			return $url;
+		}
+		return $url . '/' . trim( rest_get_url_prefix(), '/' ) . '/iato-mcp/v1/message/' . $label;
 	}
 
 	/** Protected Resource Metadata (RFC 9728). */
-	public static function resource_metadata(): array {
+	public static function resource_metadata( string $label = '' ): array {
 		return [
-			'resource'                 => self::canonical_resource(),
-			'resource_name'            => 'IATO MCP',
+			'resource'                 => self::canonical_resource( $label ),
+			'resource_name'            => 'IATO MCP' . ( '' !== $label ? ' (' . $label . ')' : '' ),
 			'authorization_servers'    => [ self::issuer() ],
 			'bearer_methods_supported' => [ 'header' ],
 		];
@@ -186,24 +215,32 @@ class IATO_MCP_OAuth {
 	 * host and path (a site behind a TLS-terminating proxy whose home URL is
 	 * still http); the reverse is refused. The caller logs upgrades.
 	 *
-	 * @return array{ok:bool,upgraded:bool}
+	 * The address may end in a label (1.23.0), which is returned. A client that names no
+	 * address gets the plain one.
+	 *
+	 * @param string|null $granted The label the authorization was given for, when there is
+	 *                             one to compare with: a resource with another is refused.
+	 * @return array{ok:bool,upgraded:bool,label:string}
 	 */
-	public static function resource_check( ?string $resource ): array {
+	public static function resource_check( ?string $resource, ?string $granted = null ): array {
+		$refused = [ 'ok' => false, 'upgraded' => false, 'label' => '' ];
 		if ( null === $resource || '' === trim( $resource ) ) {
-			return [ 'ok' => true, 'upgraded' => false ];
+			return [ 'ok' => true, 'upgraded' => false, 'label' => $granted ?? '' ];
 		}
 		$given = self::normalize_resource( $resource );
 		$canon = self::normalize_resource( self::canonical_resource() );
 		if ( null === $given || null === $canon ) {
-			return [ 'ok' => false, 'upgraded' => false ];
+			return $refused;
 		}
-		if ( $given === $canon ) {
-			return [ 'ok' => true, 'upgraded' => false ];
+		$upgraded = str_starts_with( $canon, 'http://' ) && str_starts_with( $given, 'https://' );
+		if ( $upgraded ) {
+			$given = 'http://' . substr( $given, 8 );
 		}
-		if ( str_starts_with( $canon, 'http://' ) && str_starts_with( $given, 'https://' ) && substr( $canon, 7 ) === substr( $given, 8 ) ) {
-			return [ 'ok' => true, 'upgraded' => true ];
+		if ( ! str_starts_with( $given, $canon ) || 1 !== preg_match( '~^(?:/(' . self::LABEL_PATTERN . '))?$~Di', substr( $given, strlen( $canon ) ), $found ) ) {
+			return $refused;
 		}
-		return [ 'ok' => false, 'upgraded' => false ];
+		$label = strtolower( $found[1] ?? '' );
+		return null !== $granted && $granted !== $label ? $refused : [ 'ok' => true, 'upgraded' => $upgraded, 'label' => $label ];
 	}
 
 	// ── Redirect URIs ─────────────────────────────────────────────────────
@@ -285,6 +322,7 @@ class IATO_MCP_OAuth {
 
 		$ip  = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
 		$res = self::register_response( $body, $ip, time() );
+		self::log_step( 'register', $res['log'] ?? null, 0 );
 		self::json_response( $res['body'], $res['status'], $res['headers'] ?? [] );
 	}
 
@@ -293,32 +331,45 @@ class IATO_MCP_OAuth {
 	 * @return array{status:int,body:array,headers?:array<string,string>}
 	 */
 	public static function register_response( array $body, string $ip, int $now ): array {
-		$wait = self::registration_rate_limit( $ip, $now );
-		if ( $wait > 0 ) {
+		$name = sanitize_text_field( is_scalar( $body['client_name'] ?? null ) ? (string) $body['client_name'] : '' );
+		$name = mb_substr( $name, 0, 100 );
+		if ( '' === $name ) {
+			$name = 'Unknown client';
+		}
+		// Every answer says what to log (1.23.0), so Diagnostics shows why a client could
+		// not sign in: Claude reports any refusal here as "Couldn't register with sign-in service".
+		$refuse = static function ( int $status, string $error, string $description, array $extra = [] ) use ( $name ): array {
 			return [
-				'status'  => 429,
-				'body'    => [ 'error' => 'invalid_request', 'error_description' => 'Too many client registrations. Retry later.' ],
-				'headers' => [ 'Retry-After' => (string) $wait ],
+				'status' => $status,
+				'body'   => [ 'error' => $error, 'error_description' => $description ],
+				'log'    => [ 'status' => 'error', 'error_code' => $extra['code'] ?? $error, 'message' => $description, 'args' => [ 'client_name' => $name ] + ( $extra['args'] ?? [] ) ],
 			];
+		};
+
+		[ $wait, $limit ] = self::registration_rate_limit( $ip, $now );
+		if ( $wait > 0 ) {
+			$refused            = $refuse(
+				429,
+				'invalid_request',
+				'Too many client registrations. Retry later.',
+				[ 'code' => 'rate_limited', 'args' => [ 'limit' => $limit, 'retry_after' => $wait ] ]
+			);
+			$refused['headers'] = [ 'Retry-After' => (string) $wait ];
+			$refused['log']['message'] = sprintf( 'Too many client registrations from %s. New ones are refused for %d more seconds.', 'ip' === $limit ? 'this address' : 'all addresses together', $wait );
+			return $refused;
 		}
 
 		$uris = $body['redirect_uris'] ?? null;
 		if ( ! is_array( $uris ) || empty( $uris ) ) {
-			return [ 'status' => 400, 'body' => [ 'error' => 'invalid_client_metadata', 'error_description' => 'redirect_uris required' ] ];
+			return $refuse( 400, 'invalid_client_metadata', 'redirect_uris required' );
 		}
 		if ( count( $uris ) > self::MAX_REDIRECT_URIS ) {
-			return [ 'status' => 400, 'body' => [ 'error' => 'invalid_client_metadata', 'error_description' => 'at most ' . self::MAX_REDIRECT_URIS . ' redirect_uris are accepted' ] ];
+			return $refuse( 400, 'invalid_client_metadata', 'at most ' . self::MAX_REDIRECT_URIS . ' redirect_uris are accepted' );
 		}
 		$clean = [];
 		foreach ( $uris as $uri ) {
 			if ( ! is_string( $uri ) || ! self::validate_redirect_uri( $uri ) ) {
-				return [
-					'status' => 400,
-					'body'   => [
-						'error'             => 'invalid_redirect_uri',
-						'error_description' => 'redirect_uris must use https, or http to localhost / 127.0.0.1 / [::1], without a fragment',
-					],
-				];
+				return $refuse( 400, 'invalid_redirect_uri', 'redirect_uris must use https, or http to localhost / 127.0.0.1 / [::1], without a fragment' );
 			}
 			$clean[ $uri ] = true;
 		}
@@ -326,13 +377,7 @@ class IATO_MCP_OAuth {
 
 		$auth_method = $body['token_endpoint_auth_method'] ?? 'none';
 		if ( 'none' !== $auth_method ) {
-			return [ 'status' => 400, 'body' => [ 'error' => 'invalid_client_metadata', 'error_description' => 'only token_endpoint_auth_method "none" is supported (public clients)' ] ];
-		}
-
-		$name = sanitize_text_field( (string) ( $body['client_name'] ?? '' ) );
-		$name = mb_substr( $name, 0, 100 );
-		if ( '' === $name ) {
-			$name = 'Unknown client';
+			return $refuse( 400, 'invalid_client_metadata', 'only token_endpoint_auth_method "none" is supported (public clients)' );
 		}
 
 		$store = IATO_MCP_OAuth_Store::instance();
@@ -347,7 +392,7 @@ class IATO_MCP_OAuth {
 			'created_at'      => self::ts( $now ),
 		] );
 		if ( ! $stored ) {
-			return [ 'status' => 500, 'body' => [ 'error' => 'server_error', 'error_description' => 'the client registration could not be stored' ] ];
+			return $refuse( 500, 'server_error', 'the client registration could not be stored' );
 		}
 
 		return [
@@ -361,6 +406,10 @@ class IATO_MCP_OAuth {
 				'response_types'             => self::RESPONSE_TYPES,
 				'token_endpoint_auth_method' => 'none',
 			],
+			'log'    => [
+				'status' => 'success',
+				'args'   => [ 'client_id' => $client_id, 'client_name' => $name, 'redirect_hosts' => implode( ', ', array_unique( array_map( [ self::class, 'redirect_host' ], $clean ) ) ) ],
+			],
 		];
 	}
 
@@ -369,14 +418,16 @@ class IATO_MCP_OAuth {
 	 * site. Returns the seconds to wait, 0 when the registration may proceed.
 	 * Behind a reverse proxy REMOTE_ADDR is the proxy, so the IP bucket is
 	 * effectively a second site-wide bucket; the limits are filterable.
+	 *
+	 * @return array{0:int,1:string} The seconds to wait and the limit reached ('ip' or 'site').
 	 */
-	private static function registration_rate_limit( string $ip, int $now ): int {
+	private static function registration_rate_limit( string $ip, int $now ): array {
 		$limits  = apply_filters( 'iato_mcp_oauth_registration_limits', self::REGISTRATION_LIMITS );
 		$buckets = [
-			'iato_mcp_oauth_reg_' . md5( $ip ) => $limits['ip'] ?? self::REGISTRATION_LIMITS['ip'],
-			'iato_mcp_oauth_reg_site'          => $limits['site'] ?? self::REGISTRATION_LIMITS['site'],
+			'ip'   => [ 'iato_mcp_oauth_reg_' . md5( $ip ), $limits['ip'] ?? self::REGISTRATION_LIMITS['ip'] ],
+			'site' => [ 'iato_mcp_oauth_reg_site', $limits['site'] ?? self::REGISTRATION_LIMITS['site'] ],
 		];
-		foreach ( $buckets as $key => $limit ) {
+		foreach ( $buckets as $which => [ $key, $limit ] ) {
 			[ $max, $window ] = $limit;
 			if ( $max <= 0 ) {
 				continue;
@@ -386,12 +437,12 @@ class IATO_MCP_OAuth {
 				$b = [ 'n' => 0, 'until' => $now + (int) $window ];
 			}
 			if ( (int) $b['n'] >= (int) $max ) {
-				return max( 1, (int) $b['until'] - $now );
+				return [ max( 1, (int) $b['until'] - $now ), $which ];
 			}
 			$b['n'] = (int) $b['n'] + 1;
 			set_transient( $key, $b, max( 1, (int) $b['until'] - $now ) );
 		}
-		return 0;
+		return [ 0, '' ];
 	}
 
 	// ── Authorize ─────────────────────────────────────────────────────────
@@ -410,10 +461,13 @@ class IATO_MCP_OAuth {
 			// REQUEST_URI is server-set and consumed only as a redirect target via
 			// wp_login_url() + wp_safe_redirect() (which validates the host).
 			$request_uri = isset( $_SERVER['REQUEST_URI'] ) ? wp_unslash( $_SERVER['REQUEST_URI'] ) : '';
+			self::log_step( 'consent_login', [ 'status' => 'success', 'args' => self::authorize_log_args( $_GET ) ], 0 ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- logged, not acted on.
+			self::keep_out_of_page_caches();
 			wp_safe_redirect( wp_login_url( self::login_return_url( $request_uri ) ) );
 			exit;
 		}
 		if ( ! current_user_can( 'manage_options' ) ) {
+			self::log_step( 'authorize', [ 'status' => 'error', 'error_code' => 'not_an_administrator', 'args' => self::authorize_log_args( $_GET ) ], (int) get_current_user_id() ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- logged, not acted on.
 			self::render_forbidden_screen();
 		}
 
@@ -424,9 +478,12 @@ class IATO_MCP_OAuth {
 		$check = self::validate_authorize_request( $query );
 
 		if ( 'json' === $check['kind'] ) {
+			self::log_step( 'authorize', [ 'status' => 'error', 'error_code' => (string) ( $check['body']['error'] ?? '' ), 'message' => (string) ( $check['body']['error_description'] ?? '' ), 'args' => self::authorize_log_args( $query ) ], (int) get_current_user_id() );
 			self::json_response( $check['body'], $check['status'] );
 		}
 		if ( 'redirect' === $check['kind'] ) {
+			parse_str( (string) wp_parse_url( $check['url'], PHP_URL_QUERY ), $sent );
+			self::log_step( 'authorize', [ 'status' => 'error', 'error_code' => (string) ( $sent['error'] ?? '' ), 'message' => (string) ( $sent['error_description'] ?? '' ), 'args' => self::authorize_log_args( $query ) ], (int) get_current_user_id() );
 			self::redirect_to_client( $check['url'] );
 		}
 
@@ -438,12 +495,39 @@ class IATO_MCP_OAuth {
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified just above.
 			$decision = isset( $_POST['decision'] ) ? sanitize_text_field( wp_unslash( $_POST['decision'] ) ) : 'approve';
 			if ( 'deny' === $decision ) {
+				self::log_step( 'consent_denied', [ 'status' => 'success', 'args' => [ 'client_id' => $params['client_id'], 'address' => self::address_name( $params['label'] ) ] ], (int) get_current_user_id() );
 				self::redirect_to_client( self::deny( $params ) );
 			}
-			self::redirect_to_client( self::approve( $params, (int) get_current_user_id(), time() ) );
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified just above.
+			$preset = isset( $_POST['preset'] ) && is_string( $_POST['preset'] ) ? sanitize_key( wp_unslash( $_POST['preset'] ) ) : '';
+			self::redirect_to_client( self::approve( $params, (int) get_current_user_id(), time(), $preset ) );
 		}
 
+		self::log_step( 'consent_shown', [ 'status' => 'success', 'args' => [ 'client_id' => $params['client_id'], 'address' => self::address_name( $params['label'] ) ] ], (int) get_current_user_id() );
 		self::render_authorize_screen( $client, $params, wp_get_current_user() );
+	}
+
+	/**
+	 * What the log keeps of an authorization request: the client and the address asked
+	 * for, never the state, the PKCE challenge or anything else the client sent.
+	 *
+	 * @param mixed $query The query string, as parsed.
+	 */
+	private static function authorize_log_args( $query ): array {
+		$query    = is_array( $query ) ? $query : [];
+		$resource = is_string( $query['resource'] ?? null ) ? $query['resource'] : '';
+		$label    = '';
+		if ( '' !== $resource ) {
+			// The short form only for this site: a resource naming another host is shown as sent.
+			$host  = strtolower( (string) wp_parse_url( $resource, PHP_URL_HOST ) );
+			$label = $host === strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) )
+				? self::label_of_route( (string) wp_parse_url( $resource, PHP_URL_PATH ) )
+				: null;
+		}
+		return [
+			'client_id' => is_string( $query['client_id'] ?? null ) ? substr( sanitize_text_field( $query['client_id'] ), 0, 64 ) : '',
+			'address'   => null !== $label ? self::address_name( $label ) : substr( sanitize_text_field( $resource ), 0, 200 ),
+		];
 	}
 
 	/**
@@ -499,6 +583,7 @@ class IATO_MCP_OAuth {
 			'code_challenge'    => '',
 			'resource'          => '',
 			'resource_upgraded' => false,
+			'label'             => '',
 		];
 
 		if ( 'code' !== (string) ( $q['response_type'] ?? '' ) ) {
@@ -524,6 +609,7 @@ class IATO_MCP_OAuth {
 		}
 		$params['resource']          = $resource;
 		$params['resource_upgraded'] = $rc['upgraded'];
+		$params['label']             = $rc['label'];
 
 		return [ 'kind' => 'ok', 'client' => $client, 'params' => $params ];
 	}
@@ -532,19 +618,29 @@ class IATO_MCP_OAuth {
 	 * Record the administrator's approval: one grant, one single-use code.
 	 * Returns the redirect URL carrying code, state and iss.
 	 *
-	 * @param array{client_id:string,redirect_uri:string,state:string,code_challenge:string,resource:string,resource_upgraded:bool} $params
+	 * @param array{client_id:string,redirect_uri:string,state:string,code_challenge:string,resource:string,resource_upgraded:bool,label?:string} $params
+	 * @param string $preset What the connection may do (1.23.0). Anything that is not a
+	 *                       preset gets the one the screen starts on.
 	 */
-	public static function approve( array $params, int $user_id, int $now ): string {
+	public static function approve( array $params, int $user_id, int $now, string $preset = IATO_MCP_Connection_Policy::DEFAULT_PRESET ): string {
 		$store    = IATO_MCP_OAuth_Store::instance();
 		$grant_id = self::random_hex( 16 );
 		$code     = self::random_string( 32 );
+		$label    = (string) ( $params['label'] ?? '' );
+		$policy   = IATO_MCP_Connection_Policy::make( $preset );
 
+		// What it may do comes first: there is never a grant without it. The daily cleanup
+		// ends the row if the rest fails.
+		if ( ! IATO_MCP_Connections::create( IATO_MCP_Connections::key_for_grant( $grant_id ), 'oauth', $user_id, $policy, $user_id ) ) {
+			return self::error_redirect( $params['redirect_uri'], 'server_error', 'the permissions of this connection could not be recorded', $params['state'] );
+		}
 		$recorded = $store->insert_grant( [
 			'grant_id'     => $grant_id,
 			'client_id'    => $params['client_id'],
 			'user_id'      => $user_id,
 			'redirect_uri' => $params['redirect_uri'],
 			'granted_at'   => self::ts( $now ),
+			'label'        => '' !== $label ? $label : null,
 		] );
 		if ( ! $recorded ) {
 			return self::error_redirect( $params['redirect_uri'], 'server_error', 'the authorization could not be recorded', $params['state'] );
@@ -563,7 +659,7 @@ class IATO_MCP_OAuth {
 		] );
 		$store->mark_client_authorized( $params['client_id'], self::ts( $now ) );
 
-		self::log( 'grant', [ 'client_id' => $params['client_id'], 'grant_id' => $grant_id, 'redirect_host' => self::redirect_host( $params['redirect_uri'] ) ], $user_id );
+		self::log( 'grant', [ 'client_id' => $params['client_id'], 'grant_id' => $grant_id, 'redirect_host' => self::redirect_host( $params['redirect_uri'] ), 'preset' => $policy['preset'], 'address' => self::address_name( $label ) ], $user_id );
 		if ( ! empty( $params['resource_upgraded'] ) ) {
 			self::log( 'resource_scheme_upgrade', [ 'client_id' => $params['client_id'], 'resource' => $params['resource'] ], $user_id );
 		}
@@ -591,6 +687,7 @@ class IATO_MCP_OAuth {
 	}
 
 	private static function redirect_to_client( string $url ): void {
+		self::keep_out_of_page_caches();
 		// wp_redirect (not wp_safe_redirect): the redirect_uri is the OAuth client's
 		// external callback by protocol design and was validated against the
 		// client's registration above, so this is not an open redirect.
@@ -605,6 +702,7 @@ class IATO_MCP_OAuth {
 			self::json_response( [ 'error' => 'invalid_request' ], 405 );
 		}
 		$res = self::token_response( self::read_post_input(), time() );
+		self::log_step( 'token', $res['log'] ?? null, (int) ( $res['log']['user_id'] ?? 0 ) );
 		self::json_response( $res['body'], $res['status'] );
 	}
 
@@ -617,15 +715,19 @@ class IATO_MCP_OAuth {
 		$client_id  = sanitize_text_field( (string) ( $input['client_id'] ?? '' ) );
 		$resource   = (string) ( $input['resource'] ?? '' );
 		$store      = IATO_MCP_OAuth_Store::instance();
+		// What the log keeps (1.23.0): never the code, a token or the verifier.
+		$ctx = [ 'grant_type' => substr( $grant_type, 0, 40 ), 'client_id' => substr( $client_id, 0, 64 ) ];
+		$row = null;
 
 		if ( 'authorization_code' === $grant_type ) {
 			$code = trim( (string) ( $input['code'] ?? '' ) );
 			$row  = '' === $code ? null : $store->find_token( self::hash_token( $code ) );
 			if ( null === $row || 'code' !== $row['kind'] ) {
-				return self::error( 'invalid_grant', 'unknown authorization code' );
+				return self::token_refused( $ctx, 'invalid_grant', 'unknown authorization code' );
 			}
+			$ctx = self::token_context( $ctx, $row );
 			if ( self::grant_is_dead( $row ) ) {
-				return self::error( 'invalid_grant', 'authorization revoked' );
+				return self::token_refused( $ctx, 'invalid_grant', 'authorization revoked' );
 			}
 			// Consumed on first presentation, success or failure. The UPDATE
 			// is the atomic claim: zero rows means another request got here
@@ -634,11 +736,11 @@ class IATO_MCP_OAuth {
 			if ( 0 === $store->mark_used( $row['id'], self::ts( $now ) ) ) {
 				$store->revoke_grant( $row['grant_id'], self::ts( $now ), 'code_replay' );
 				self::log( 'revoke', [ 'reason' => 'code_replay', 'client_id' => $row['client_id'], 'grant_id' => $row['grant_id'] ], $row['user_id'], 'error', 'code_replay' );
-				return self::error( 'invalid_grant', 'authorization code already used' );
+				return self::token_refused( $ctx, 'invalid_grant', 'authorization code already used' );
 			}
 
 			if ( null !== $row['revoked_at'] || $row['expires_at'] <= self::ts( $now ) ) {
-				return self::error( 'invalid_grant', 'authorization code expired' );
+				return self::token_refused( $ctx, 'invalid_grant', 'authorization code expired' );
 			}
 			$failure = self::verify_pkce(
 				[
@@ -652,35 +754,36 @@ class IATO_MCP_OAuth {
 				(string) ( $input['code_verifier'] ?? '' )
 			);
 			if ( null !== $failure ) {
-				return self::error( 'invalid_grant', $failure );
+				return self::token_refused( $ctx, 'invalid_grant', $failure );
 			}
-			$rc = self::resource_check( $resource );
+			$rc = self::resource_check( $resource, (string) ( $row['grant_label'] ?? '' ) );
 			if ( ! $rc['ok'] ) {
-				return self::error( 'invalid_target', 'resource does not identify this MCP server' );
+				return self::token_refused( $ctx, 'invalid_target', 'resource does not identify this MCP server' );
 			}
 			$admin = IATO_MCP_Auth::administrator_state( $row['user_id'] );
 			if ( 'ok' !== $admin['state'] ) {
 				$store->revoke_grant( $row['grant_id'], self::ts( $now ), 'user_' . $admin['state'] );
 				self::log( 'revoke', [ 'reason' => 'user_' . $admin['state'], 'client_id' => $row['client_id'], 'grant_id' => $row['grant_id'] ], $row['user_id'], 'error', 'user_' . $admin['state'] );
-				return self::error( 'invalid_grant', 'the approving user no longer exists or is no longer an administrator' );
+				return self::token_refused( $ctx, 'invalid_grant', 'the approving user no longer exists or is no longer an administrator' );
 			}
 			if ( $rc['upgraded'] ) {
 				self::log( 'resource_scheme_upgrade', [ 'client_id' => $row['client_id'], 'resource' => $resource, 'at' => 'token' ], $row['user_id'] );
 			}
-			return [ 'status' => 200, 'body' => self::issue_tokens( $store, $row, $now ) ];
+			return [ 'status' => 200, 'body' => self::issue_tokens( $store, $row, $now ), 'log' => [ 'status' => 'success', 'args' => array_diff_key( $ctx, [ 'user_id' => 0 ] ), 'user_id' => (int) $row['user_id'] ] ];
 		}
 
 		if ( 'refresh_token' === $grant_type ) {
 			$rt  = trim( (string) ( $input['refresh_token'] ?? '' ) );
 			$row = '' === $rt ? null : $store->find_token( self::hash_token( $rt ) );
 			if ( null === $row || 'refresh' !== $row['kind'] ) {
-				return self::error( 'invalid_grant', 'unknown refresh token' );
+				return self::token_refused( $ctx, 'invalid_grant', 'unknown refresh token' );
 			}
+			$ctx = self::token_context( $ctx, $row );
 			if ( (string) $row['client_id'] !== $client_id ) {
-				return self::error( 'invalid_grant', 'refresh token was issued to a different client' );
+				return self::token_refused( $ctx, 'invalid_grant', 'refresh token was issued to a different client' );
 			}
 			if ( self::grant_is_dead( $row ) || null !== $row['revoked_at'] ) {
-				return self::error( 'invalid_grant', 'refresh token revoked' );
+				return self::token_refused( $ctx, 'invalid_grant', 'refresh token revoked' );
 			}
 			// Atomic claim (see the code branch): zero rows means the token was
 			// already rotated, i.e. reuse (OAuth 2.1 §4.3.1). The whole grant
@@ -688,27 +791,26 @@ class IATO_MCP_OAuth {
 			if ( 0 === $store->mark_used( $row['id'], self::ts( $now ) ) ) {
 				$store->revoke_grant( $row['grant_id'], self::ts( $now ), 'refresh_reuse' );
 				self::log( 'revoke', [ 'reason' => 'refresh_reuse', 'client_id' => $row['client_id'], 'grant_id' => $row['grant_id'] ], $row['user_id'], 'error', 'refresh_reuse' );
-				return self::error( 'invalid_grant', 'refresh token already used' );
+				return self::token_refused( $ctx, 'invalid_grant', 'refresh token already used' );
 			}
 			if ( $row['expires_at'] <= self::ts( $now ) ) {
-				return self::error( 'invalid_grant', 'refresh token expired' );
+				return self::token_refused( $ctx, 'invalid_grant', 'refresh token expired' );
 			}
-			$lifetime   = (int) apply_filters( 'iato_mcp_oauth_grant_lifetime', self::GRANT_LIFETIME );
-			$granted_at = (string) ( $row['grant_granted_at'] ?? $row['granted_at'] ?? $row['created_at'] );
-			if ( $lifetime > 0 && self::to_time( $granted_at ) + $lifetime <= $now ) {
+			$ends = self::grant_end( (string) ( $row['grant_granted_at'] ?? $row['granted_at'] ?? $row['created_at'] ) );
+			if ( $ends > 0 && $ends <= $now ) {
 				$store->revoke_grant( $row['grant_id'], self::ts( $now ), 'grant_lifetime' );
 				self::log( 'revoke', [ 'reason' => 'grant_lifetime', 'client_id' => $row['client_id'], 'grant_id' => $row['grant_id'] ], $row['user_id'], 'error', 'grant_lifetime' );
-				return self::error( 'invalid_grant', 'authorization expired; approve the connection again' );
+				return self::token_refused( $ctx, 'invalid_grant', 'authorization expired; approve the connection again' );
 			}
 			$admin = IATO_MCP_Auth::administrator_state( $row['user_id'] );
 			if ( 'ok' !== $admin['state'] ) {
 				$store->revoke_grant( $row['grant_id'], self::ts( $now ), 'user_' . $admin['state'] );
 				self::log( 'revoke', [ 'reason' => 'user_' . $admin['state'], 'client_id' => $row['client_id'], 'grant_id' => $row['grant_id'] ], $row['user_id'], 'error', 'user_' . $admin['state'] );
-				return self::error( 'invalid_grant', 'the approving user no longer exists or is no longer an administrator' );
+				return self::token_refused( $ctx, 'invalid_grant', 'the approving user no longer exists or is no longer an administrator' );
 			}
-			$rc = self::resource_check( $resource );
+			$rc = self::resource_check( $resource, (string) ( $row['grant_label'] ?? '' ) );
 			if ( ! $rc['ok'] ) {
-				return self::error( 'invalid_target', 'resource does not identify this MCP server' );
+				return self::token_refused( $ctx, 'invalid_target', 'resource does not identify this MCP server' );
 			}
 			if ( $rc['upgraded'] ) {
 				self::log( 'resource_scheme_upgrade', [ 'client_id' => $row['client_id'], 'resource' => $resource, 'at' => 'refresh' ], $row['user_id'] );
@@ -718,7 +820,26 @@ class IATO_MCP_OAuth {
 			return [ 'status' => 200, 'body' => self::issue_tokens( $store, $row, $now ) ];
 		}
 
-		return [ 'status' => 400, 'body' => [ 'error' => 'unsupported_grant_type' ] ];
+		return self::token_refused( $ctx, 'unsupported_grant_type', '' );
+	}
+
+	/** The grant a code or refresh token belongs to, for the log. */
+	private static function token_context( array $ctx, array $row ): array {
+		return $ctx + [ 'grant_id' => (string) $row['grant_id'], 'address' => self::address_name( (string) ( $row['grant_label'] ?? '' ) ), 'user_id' => (int) $row['user_id'] ];
+	}
+
+	/**
+	 * A refused token request, and its log entry. A routine refresh is not logged, a
+	 * refused one is: it is how a connection that stopped working shows up.
+	 */
+	private static function token_refused( array $ctx, string $error, string $description ): array {
+		$body = [ 'error' => $error ];
+		if ( '' !== $description ) {
+			$body['error_description'] = $description;
+		}
+		$user_id = (int) ( $ctx['user_id'] ?? 0 );
+		unset( $ctx['user_id'] );
+		return [ 'status' => 400, 'body' => $body, 'log' => [ 'status' => 'error', 'error_code' => $error, 'message' => $description, 'args' => $ctx, 'user_id' => $user_id ] ];
 	}
 
 	/**
@@ -974,33 +1095,37 @@ class IATO_MCP_OAuth {
 					line-height: 1.5;
 				}
 				.auth-permissions p:last-child { margin-bottom: 0; }
-				.auth-permissions ul {
-					list-style: none;
-					margin: 0;
+				.auth-presets { border: 0; margin: 0 0 24px; padding: 0; }
+				.auth-presets legend {
+					font-size: 12px;
+					font-weight: 600;
+					text-transform: uppercase;
+					letter-spacing: 0.5px;
+					color: var(--iato-text-secondary);
+					margin: 0 0 8px;
 					padding: 0;
 				}
-				.auth-permissions li {
-					font-size: 14px;
-					color: var(--iato-text);
-					padding: 6px 0;
+				.auth-presets p {
+					font-size: 13px;
+					color: var(--iato-text-secondary);
+					margin: 0 0 10px;
+					line-height: 1.5;
+				}
+				.auth-preset {
 					display: flex;
-					align-items: center;
 					gap: 10px;
+					align-items: flex-start;
+					border: 1px solid var(--iato-border);
+					border-radius: 10px;
+					padding: 10px 14px;
+					margin-bottom: 8px;
+					cursor: pointer;
 				}
-				.auth-permissions li::before {
-					content: '\2713';
-					display: inline-flex;
-					align-items: center;
-					justify-content: center;
-					width: 20px;
-					height: 20px;
-					background: #dcfce7;
-					color: var(--iato-success);
-					border-radius: 50%;
-					font-size: 12px;
-					font-weight: 700;
-					flex-shrink: 0;
-				}
+				.auth-preset:has(input:checked) { border-color: var(--iato-primary); background: var(--iato-primary-light); }
+				.auth-preset:focus-within { outline: 2px solid var(--iato-primary); outline-offset: 2px; }
+				.auth-preset input { margin: 3px 0 0; }
+				.auth-preset strong { display: block; font-size: 14px; }
+				.auth-preset small { display: block; font-size: 13px; color: var(--iato-text-secondary); line-height: 1.45; }
 				.auth-actions {
 					display: flex;
 					gap: 10px;
@@ -1052,14 +1177,17 @@ CSS;
 
 	/**
 	 * The consent screen. Shows the client name, the redirect host, when the
-	 * client registered, and the administrator the connection will act as.
+	 * client registered, the administrator the connection will act as, and a choice of
+	 * what it may do (1.23.0).
 	 *
 	 * @param array<string,mixed> $client stored client row
 	 * @param array<string,mixed> $params validated authorization parameters
 	 */
 	private static function render_authorize_screen( array $client, array $params, WP_User $approver ): void {
 		$site_name     = sanitize_text_field( get_bloginfo( 'name' ) );
-		$settings_url  = admin_url( 'options-general.php?page=iato-mcp' );
+		$settings_url  = IATO_MCP_Connections_Admin::url();
+		$label         = (string) ( $params['label'] ?? '' );
+		$earlier       = self::earlier_preset( (string) $params['client_id'], $label );
 		$client_name   = (string) ( $client['client_name'] ?? '' );
 		$redirect_host = self::redirect_host( (string) $params['redirect_uri'] );
 		$loopback      = self::is_loopback_host( (string) ( parse_url( (string) $params['redirect_uri'], PHP_URL_HOST ) ?? '' ) );
@@ -1079,6 +1207,7 @@ CSS;
 			header( 'X-Frame-Options: DENY' );
 			header( "Content-Security-Policy: frame-ancestors 'none'" );
 			nocache_headers();
+			self::keep_out_of_page_caches();
 		}
 
 		wp_register_style( 'iato-mcp-oauth', false, [], IATO_MCP_VERSION );
@@ -1113,6 +1242,7 @@ CSS;
 				<div class="auth-client">
 					<div><span class="auth-k"><?php esc_html_e( 'Application', 'iato-mcp' ); ?></span> <code><?php echo esc_html( $client_name ); ?></code></div>
 					<div><span class="auth-k"><?php esc_html_e( 'Sends you to', 'iato-mcp' ); ?></span> <code><?php echo esc_html( $redirect_host ); ?></code></div>
+					<div><span class="auth-k"><?php esc_html_e( 'Address', 'iato-mcp' ); ?></span> <code><?php echo esc_html( '/message' . ( '' !== $label ? '/' . $label : '' ) ); ?></code></div>
 					<?php if ( '' !== $registered_at ) : ?>
 						<div><span class="auth-k"><?php esc_html_e( 'Registered', 'iato-mcp' ); ?></span> <?php echo esc_html( $registered_at ); ?></div>
 					<?php endif; ?>
@@ -1122,15 +1252,34 @@ CSS;
 						<?php esc_html_e( 'This application runs on this computer (the redirect goes to a local port). Any program on this machine could present itself this way. Approve only if you started this connection yourself just now.', 'iato-mcp' ); ?>
 					</div>
 				<?php endif; ?>
-				<div class="auth-permissions">
-					<h3><?php esc_html_e( 'This will allow', 'iato-mcp' ); ?></h3>
-					<ul>
-						<li><?php esc_html_e( 'Read site content and settings', 'iato-mcp' ); ?></li>
-						<li><?php esc_html_e( 'Create and modify posts', 'iato-mcp' ); ?></li>
-						<li><?php esc_html_e( 'Update SEO metadata', 'iato-mcp' ); ?></li>
-						<li><?php esc_html_e( 'Manage media and navigation', 'iato-mcp' ); ?></li>
-					</ul>
-				</div>
+				<form method="post">
+				<?php wp_nonce_field( self::consent_nonce_action( $params ) ); ?>
+				<fieldset class="auth-presets">
+					<legend><?php esc_html_e( 'What this connection may do', 'iato-mcp' ); ?></legend>
+					<p>
+						<?php
+						printf(
+							/* translators: %s: name of a set of permissions, such as "Drafts only" */
+							esc_html__( 'This is a new connection. It starts as %s unless you choose something else.', 'iato-mcp' ),
+							esc_html( IATO_MCP_Connection_Policy::preset_label( IATO_MCP_Connection_Policy::DEFAULT_PRESET ) )
+						);
+						if ( '' !== $earlier ) {
+							echo ' ';
+							printf(
+								/* translators: %s: name of a set of permissions, such as "Publish and lock" */
+								esc_html__( 'An earlier connection of this application was set to %s. That does not carry over, and neither do the posts it created.', 'iato-mcp' ),
+								'<strong>' . esc_html( IATO_MCP_Connection_Policy::preset_label( $earlier ) ) . '</strong>'
+							);
+						}
+						?>
+					</p>
+					<?php foreach ( IATO_MCP_Connection_Policy::preset_labels() as $preset => $text ) : ?>
+						<label class="auth-preset">
+							<input type="radio" name="preset" value="<?php echo esc_attr( $preset ); ?>" <?php checked( $preset, IATO_MCP_Connection_Policy::DEFAULT_PRESET ); ?>>
+							<span><strong><?php echo esc_html( $text['label'] ); ?></strong><small><?php echo esc_html( $text['description'] ); ?></small></span>
+						</label>
+					<?php endforeach; ?>
+				</fieldset>
 				<div class="auth-permissions auth-actor">
 					<h3><?php esc_html_e( 'This connection will act as', 'iato-mcp' ); ?></h3>
 					<p>
@@ -1147,16 +1296,16 @@ CSS;
 						<?php
 						printf(
 							/* translators: %s: link to the IATO MCP settings page */
-							esc_html__( 'Connected applications are listed, and can be revoked, under %s.', 'iato-mcp' ),
-							'<a href="' . esc_url( $settings_url ) . '">' . esc_html__( 'Settings > IATO MCP', 'iato-mcp' ) . '</a>'
+							esc_html__( 'You can change what it may do, tool by tool, pause it or revoke it under %s.', 'iato-mcp' ),
+							'<a href="' . esc_url( $settings_url ) . '">' . esc_html__( 'Settings > IATO MCP > Connections', 'iato-mcp' ) . '</a>'
 						);
 						?>
 					</p>
 				</div>
-				<form method="post" class="auth-actions">
-					<?php wp_nonce_field( self::consent_nonce_action( $params ) ); ?>
+				<div class="auth-actions">
 					<button type="submit" name="decision" value="approve" class="auth-btn auth-btn--primary"><?php esc_html_e( 'Approve', 'iato-mcp' ); ?></button>
 					<button type="submit" name="decision" value="deny" class="auth-btn auth-btn--secondary"><?php esc_html_e( 'Deny', 'iato-mcp' ); ?></button>
+				</div>
 				</form>
 				<p class="auth-footer"><?php esc_html_e( 'Powered by IATO MCP', 'iato-mcp' ); ?></p>
 			</div>
@@ -1166,17 +1315,40 @@ CSS;
 		exit;
 	}
 
+	/**
+	 * The preset of the last connection this client had at this address, for the consent
+	 * screen, or '' when none is known. By the client's ID, never by the name it gives.
+	 */
+	public static function earlier_preset( string $client_id, string $label ): string {
+		$grant = IATO_MCP_OAuth_Store::instance()->latest_grant( $client_id, $label );
+		if ( null === $grant ) {
+			return '';
+		}
+		$row    = IATO_MCP_Connection_Store::instance()->find( IATO_MCP_Connections::key_for_grant( $grant ) );
+		$policy = null !== $row ? IATO_MCP_Connection_Policy::parse( (string) $row['policy'] ) : null;
+		return is_array( $policy ) ? $policy['preset'] : '';
+	}
+
 	// ── Helpers ───────────────────────────────────────────────────────────
 
 	/**
 	 * The consent form's nonce is bound to the request it was rendered for,
 	 * so a nonce obtained for one client / redirect URI / PKCE challenge
-	 * cannot approve another.
+	 * cannot approve another. Nor for one address, the same client at another.
 	 *
-	 * @param array{client_id:string,redirect_uri:string,code_challenge:string} $params
+	 * @param array{client_id:string,redirect_uri:string,code_challenge:string,label?:string} $params
 	 */
 	public static function consent_nonce_action( array $params ): string {
-		return 'iato_mcp_oauth_authorize_' . hash( 'sha256', $params['client_id'] . "\n" . $params['redirect_uri'] . "\n" . $params['code_challenge'] );
+		return 'iato_mcp_oauth_authorize_' . hash( 'sha256', implode( "\n", [ $params['client_id'], $params['redirect_uri'], $params['code_challenge'], $params['label'] ?? '' ] ) );
+	}
+
+	/**
+	 * When an authorization ends for good, from when it was given (stored UTC), or 0 when
+	 * the site has no limit. A date that cannot be read has ended.
+	 */
+	public static function grant_end( string $granted_at ): int {
+		$lifetime = (int) apply_filters( 'iato_mcp_oauth_grant_lifetime', self::GRANT_LIFETIME );
+		return $lifetime > 0 ? self::to_time( $granted_at ) + $lifetime : 0;
 	}
 
 	/**
@@ -1197,6 +1369,7 @@ CSS;
 	private static function render_forbidden_screen(): void {
 		if ( ! headers_sent() ) {
 			nocache_headers();
+			self::keep_out_of_page_caches();
 		}
 		$user = wp_get_current_user();
 		wp_die(
@@ -1272,25 +1445,68 @@ CSS;
 		return bin2hex( random_bytes( $bytes ) );
 	}
 
-	/** @return array{status:int,body:array} */
-	private static function error( string $error, string $description ): array {
-		return [ 'status' => 400, 'body' => [ 'error' => $error, 'error_description' => $description ] ];
-	}
-
 	/** Record an OAuth event in the call log (Diagnostics). */
-	private static function log( string $event, array $args, int $user_id, string $status = 'success', ?string $error_code = null ): void {
+	private static function log( string $event, array $args, int $user_id, string $status = 'success', ?string $error_code = null, ?string $message = null ): void {
 		if ( ! class_exists( 'IATO_MCP_Call_Log' ) ) {
 			return;
 		}
+		$client = is_string( $args['client_id'] ?? null ) && '' !== $args['client_id'] ? $args['client_id'] : null;
 		IATO_MCP_Call_Log::record( [
 			'rpc_method'      => 'oauth',
 			'tool_name'       => $event,
 			'request_args'    => $args,
 			'response_status' => $status,
 			'error_code'      => $error_code,
+			'error_message'   => null !== $message && '' !== $message ? $message : null,
 			'duration_ms'     => 0,
 			'auth_user_id'    => $user_id,
+			// The OAuth endpoints run with no credential of their own; name the client.
+			'credential_kind' => null !== $client ? 'oauth' : '',
+			'client_id'       => $client,
 		] );
+	}
+
+	/**
+	 * Log one step of a client signing in (1.23.0): registration, the consent screen, the
+	 * token exchange. Clients report most failures here with one vague message, so these
+	 * rows are how an administrator finds the step that failed. Routine refreshes are not
+	 * logged; refused ones are. Refusals and the login redirect are logged once a minute per
+	 * address, event and error (IATO_MCP_Call_Log::once_a_minute()).
+	 *
+	 * @param array{status:string,error_code?:string,message?:string,args?:array}|null $entry
+	 */
+	private static function log_step( string $event, ?array $entry, int $user_id ): void {
+		if ( null === $entry ) {
+			return;
+		}
+		$error = (string) ( $entry['error_code'] ?? '' );
+		// Nobody has shown who they are yet: once a minute per address, event and error.
+		if ( ( 'error' === $entry['status'] || 'consent_login' === $event ) && class_exists( 'IATO_MCP_Call_Log' )
+			&& method_exists( 'IATO_MCP_Call_Log', 'once_a_minute' ) && ! IATO_MCP_Call_Log::once_a_minute( 'oauth:' . $event . ':' . $error ) ) {
+			return;
+		}
+		self::log( $event, $entry['args'] ?? [], $user_id, (string) $entry['status'], '' !== $error ? $error : null, $entry['message'] ?? null );
+	}
+
+	/** How the log names an MCP address: /message, or /message/<label>. */
+	public static function address_name( string $label ): string {
+		return '/message' . ( '' !== $label ? '/' . $label : '' );
+	}
+
+	/**
+	 * Keep this response out of page caches (1.23.0). The answers are dynamic, and a cached
+	 * one (a discovery document from before an update, a 404 from while the plugin was not
+	 * answering) stops clients from signing in. LiteSpeed Cache decides from its own header
+	 * rather than Cache-Control, and other cache plugins read DONOTCACHEPAGE.
+	 */
+	private static function keep_out_of_page_caches(): void {
+		if ( ! defined( 'DONOTCACHEPAGE' ) ) {
+			define( 'DONOTCACHEPAGE', true );
+		}
+		do_action( 'litespeed_control_set_nocache', 'IATO MCP OAuth endpoint' );
+		if ( ! headers_sent() ) {
+			header( 'X-LiteSpeed-Cache-Control: no-cache' );
+		}
 	}
 
 	private static function request_method(): string {
@@ -1334,6 +1550,7 @@ CSS;
 	 * @param array<string,string>  $headers extra headers
 	 */
 	private static function json_response( array|object $data, int $status = 200, array $headers = [] ): void {
+		self::keep_out_of_page_caches();
 		status_header( $status );
 		header( 'Content-Type: application/json; charset=utf-8' );
 		header( 'Cache-Control: no-store' );

@@ -61,4 +61,5 @@ W wp db query "INSERT INTO ${P}iato_mcp_oauth_grants (grant_id, client_id, user_
 W wp db query "INSERT INTO ${P}iato_mcp_oauth_tokens (kind, token_hash, grant_id, client_id, user_id, redirect_uri, granted_at, created_at, expires_at) VALUES ('access', '$HASH', '$GRANT', '$CLIENT', $ADMIN_ID, 'https://claude.ai/api/mcp/auth_callback', UTC_TIMESTAMP(), UTC_TIMESTAMP(), DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 HOUR))"
 export FIXTURE=$(W wp eval-file "$SRC/create-sanitize-fixture.php" inline --user=admin | tail -1)
 export FIXTURE_AUTHOR=$(W wp eval-file "$SRC/create-sanitize-fixture.php" author --user=inlineauthor | tail -1)
+W wp eval-file wp-content/plugins/mcp-wordpress/tests/wp-env/allow-connections.php >/dev/null # 1.23.0: a new credential needs permissions.
 python3 -I "$REPO/tests/wp-env/inline-markup-live.py"

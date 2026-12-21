@@ -424,11 +424,13 @@ final class IATO_MCP_URL_Move {
 		}
 		// The holder's title only for a caller who could read it.
 		$title = is_wp_error( IATO_MCP_Auth::require_read_post( $holder ) ) ? null : get_the_title( $holder );
+		// 1.23.0: nor its ID, for a connection that may not know of it.
+		$named = IATO_MCP_Connection_Policy::may_list( $holder );
 		return new WP_Error(
 			'slug_conflict',
-			sprintf( 'Slug \'%1$s\' is already used by post ID %2$d%3$s.', $slug, $holder, is_post_type_hierarchical( $post_type ) ? ' under the same parent' : '' ),
+			sprintf( 'Slug \'%1$s\' is already used by %2$s%3$s.', $slug, $named ? 'post ID ' . $holder : 'another post', is_post_type_hierarchical( $post_type ) ? ' under the same parent' : '' ),
 			[
-				'conflict_post_id'    => $holder,
+				'conflict_post_id'    => $named ? $holder : null,
 				'conflict_post_title' => $title,
 				'reason'              => 'in_use',
 				'requested_slug'      => $slug,

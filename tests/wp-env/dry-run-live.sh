@@ -36,6 +36,7 @@ export BASE="${1:-http://localhost:8888}"
 export KEY=$(W wp option get iato_mcp_key)
 W wp user get contributor --field=ID >/dev/null 2>&1 || W wp user create contributor contributor@example.test --role=contributor --user_pass=contributor-pass >/dev/null
 export PW_CONTRIBUTOR=$(W wp user application-password create contributor live-dry-run-$(date +%s) --porcelain)
+W wp eval-file wp-content/plugins/mcp-wordpress/tests/wp-env/allow-connections.php >/dev/null # 1.23.0: a new credential needs permissions.
 python3 -I "$REPO/tests/wp-env/dry-run-live.py"
 rc=$?
 cleanup

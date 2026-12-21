@@ -152,7 +152,7 @@ final class MediaChunksTest extends TestCase {
 		$this->assertSame( 5000, $r->get_error_data()['max_bytes'] );
 	}
 
-	public function test_a_user_can_have_only_so_many_open(): void {
+	public function test_a_connection_can_have_only_so_many_open(): void {
 		for ( $i = 0; $i < IATO_MCP_Media_Chunks::MAX_OPEN; $i++ ) {
 			$this->assertIsArray( $this->start() );
 		}
@@ -161,6 +161,31 @@ final class MediaChunksTest extends TestCase {
 		$this->assertCount( IATO_MCP_Media_Chunks::MAX_OPEN, $r->get_error_data()['open_uploads'] );
 		$this->as_user( self::OTHER_USER );
 		$this->assertIsArray( $this->start(), 'someone else is not affected' );
+	}
+
+	public function test_two_connections_of_one_user_do_not_share_uploads(): void {
+		$before = IATO_MCP_Connections::current();
+		try {
+			$this->on_connection( 'oauth:first' );
+			$id = $this->start()['upload_id'];
+			for ( $i = 1; $i < IATO_MCP_Media_Chunks::MAX_OPEN; $i++ ) {
+				$this->assertIsArray( $this->start() );
+			}
+			$this->on_connection( 'oauth:second' );
+			$this->assertSame( 'upload_not_found', $this->code( $this->send( $id, 0 ) ) );
+			$this->assertIsArray( $this->start(), 'the first one\'s unfinished uploads do not count' );
+			$this->on_connection( 'oauth:first' );
+			$r = $this->start();
+			$this->assertSame( 'too_many_uploads', $this->code( $r ) );
+			$this->assertContains( $id, $r->get_error_data()['open_uploads'] );
+			$this->assertIsArray( $this->send( $id, 0 ) );
+		} finally {
+			IATO_MCP_Connections::set_current( $before );
+		}
+	}
+
+	private function on_connection( string $key ): void {
+		IATO_MCP_Connections::set_current( [ 'key' => $key, 'kind' => 'oauth', 'policy' => IATO_MCP_Connection_Policy::make( IATO_MCP_Connection_Policy::DRAFTS_ONLY ) ] );
 	}
 
 	// ── Chunks ──────────────────────────────────────────────────────────────────

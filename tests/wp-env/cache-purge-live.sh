@@ -66,4 +66,5 @@ export PAGE_DRAFT=$(W wp post create --post_type=page --post_status=draft --post
 export MENU=$(W wp menu create "cache-live menu $stamp" --porcelain)
 export ELEMENTOR_VERSION=$(W wp plugin get elementor --field=version)
 echo "Elementor $ELEMENTOR_VERSION on $BASE"
+W wp eval-file wp-content/plugins/mcp-wordpress/tests/wp-env/allow-connections.php >/dev/null # 1.23.0: a new credential needs permissions.
 python3 -I "$REPO/tests/wp-env/cache-purge-live.py"

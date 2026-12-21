@@ -50,6 +50,19 @@ final class UninstallTest extends TestCase {
 		return implode( "\n", self::$queries );
 	}
 
+	public function test_connection_permissions_and_their_log_go(): void {
+		// The bootstrap's delete_option() removes from this table.
+		IATO_Test_Abilities_State::$options['iato_mcp_connections_seeded']       = '2026-12-20 00:00:00';
+		IATO_Test_Abilities_State::$options['iato_mcp_connections_seed_pending'] = 1;
+		$sql = $this->run_uninstall();
+		foreach ( [ 'iato_mcp_connections', 'iato_mcp_connection_objects', 'iato_mcp_refusals' ] as $table ) {
+			$this->assertStringContainsString( "DROP TABLE IF EXISTS wp_{$table}", $sql );
+		}
+		// Left behind, it would keep a later install from giving its connections their rows.
+		$this->assertArrayNotHasKey( 'iato_mcp_connections_seeded', IATO_Test_Abilities_State::$options );
+		$this->assertArrayNotHasKey( 'iato_mcp_connections_seed_pending', IATO_Test_Abilities_State::$options );
+	}
+
 	public function test_page_css_and_fonts_stay_and_preview_links_go(): void {
 		$sql = $this->run_uninstall();
 		$this->assertStringContainsString( "meta_key = '_iato_mcp_preview_links'", $sql );

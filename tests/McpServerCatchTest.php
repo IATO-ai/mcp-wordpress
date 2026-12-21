@@ -38,9 +38,21 @@ final class McpServerCatchTest extends TestCase {
 		} );
 		$this->assertSame( 'DivisionByZeroError', json_decode( self::call( '_test_error' )['content'][0]['text'], true )['exception'] );
 
-		self::register( '_test_typed', fn( array $args ): array => IATO_MCP_Server::ok( [ 'ok' => true ] ) );
-		$bad = self::call( '_test_typed', 'not an object' );
-		$this->assertSame( 'TypeError', json_decode( $bad['content'][0]['text'], true )['exception'], 'arguments that are not an object no longer fatal' );
+		self::register( '_test_typed', fn( array $args ): array => str_repeat( 'x', 3 ) );
+		$this->assertSame( 'TypeError', json_decode( self::call( '_test_typed' )['content'][0]['text'], true )['exception'] );
+	}
+
+	/** 1.23.0: what a call touches is checked before the handler runs, so it has to be readable. */
+	public function test_arguments_that_are_not_an_object_are_refused_before_the_handler(): void {
+		$ran = false;
+		self::register( '_test_args', function ( array $args ) use ( &$ran ): array {
+			$ran = true;
+			return IATO_MCP_Server::ok( [] );
+		} );
+		$bad = self::call( '_test_args', 'not an object' );
+		$this->assertTrue( $bad['isError'] );
+		$this->assertSame( 'invalid_arguments', json_decode( $bad['content'][0]['text'], true )['error'] );
+		$this->assertFalse( $ran );
 	}
 
 	public function test_a_buffer_a_tool_left_open_cannot_come_out_ahead_of_the_response(): void {

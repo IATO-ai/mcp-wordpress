@@ -61,9 +61,25 @@ final class SchemaRepairTest extends TestCase {
 		return defined( 'IATO_MCP_VERSION' ) ? IATO_MCP_VERSION : '';
 	}
 
-	public function test_step_seven_is_the_repair_and_the_last_step(): void {
+	public function test_step_seven_is_the_repair(): void {
 		$this->assertSame( [ IATO_MCP_Schema::class, 'step_repair_tables' ], IATO_MCP_Schema::steps()[7] );
-		$this->assertSame( 7, IATO_MCP_Schema::VERSION );
+	}
+
+	public function test_step_eight_adds_the_connection_tables_and_gives_the_connections_their_rows(): void {
+		$this->assertSame( [ IATO_MCP_Schema::class, 'step_connections' ], IATO_MCP_Schema::steps()[8] );
+		$store = IATO_Test_Connection_Store::install( false );
+		IATO_MCP_OAuth_Store::set_instance( new IATO_Test_OAuth_Store() );
+		IATO_MCP_Schema::step_connections();
+		$this->assertSame( 1, $this->created, 'the tables are made or repaired first' );
+		$this->assertSame( [ 'site_key' ], array_keys( $store->rows ) );
+		$this->assertNotFalse( get_option( IATO_MCP_Connections::SEEDED_OPTION ) );
+
+		$store->update_policy( 'site_key', IATO_MCP_Connection_Policy::encode( IATO_MCP_Connection_Policy::make( 'read_only' ) ), 1, '2026-12-20 00:00:00' );
+		unset( $store->rows['site_key']['id'] );
+		IATO_MCP_Schema::step_connections();
+		$this->assertStringContainsString( 'read_only', $store->rows['site_key']['policy'], 'a replay grants nothing' );
+		IATO_MCP_OAuth_Store::set_instance( null );
+		IATO_Test_Connection_Store::reset();
 	}
 
 	public function test_column_definitions_skip_the_keys(): void {

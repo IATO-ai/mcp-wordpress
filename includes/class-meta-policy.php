@@ -44,6 +44,29 @@ class IATO_MCP_Meta_Policy {
 		// draft; only their own tools, which check what they store, may write them.
 		'_iato_mcp_page_',
 		'_iato_mcp_preview_',
+		// 1.23.0: which connection made a post is kept in a table of its own. No meta key
+		// may look like it.
+		'_iato_mcp_connection',
+	];
+
+	/** What update_elementor_data copies with inherit_settings_from when inherit_keys is not sent. */
+	public const INHERIT_DEFAULT_KEYS = [
+		// Astra layout overrides (per-post).
+		'site-post-title',
+		'site-sidebar-layout',
+		'site-content-layout',
+		'site-content-style',
+		'site-sidebar-style',
+		'ast-main-header-display',
+		'ast-global-header-display',
+		'ast-banner-title-visibility',
+		'ast-breadcrumbs-content',
+		'ast-featured-img',
+		'footer-sml-layout',
+		// WordPress / Elementor.
+		'_wp_page_template',
+		'_elementor_page_settings',
+		'_elementor_template_type',
 	];
 
 	/**

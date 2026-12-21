@@ -258,8 +258,12 @@ class IATO_MCP_Auth {
 	 * Record a token rejection in the call log so Diagnostics shows why a key
 	 * stopped working. permission_callback failures are otherwise invisible.
 	 */
-	private static function log_rejection( string $code, string $message, int $owner_id, array $args = [] ): void {
+	private static function log_rejection( string $code, string $message, int $owner_id, array $args = [], ?string $kind = null, bool $once_a_minute = false ): void {
 		if ( ! class_exists( 'IATO_MCP_Call_Log' ) ) {
+			return;
+		}
+		if ( $once_a_minute && ! self::$rejection_logged && ! IATO_MCP_Call_Log::once_a_minute( 'auth:' . $code ) ) {
+			self::$rejection_logged = true;
 			return;
 		}
 		// WP core calls a route's permission_callback more than once per request
@@ -278,8 +282,8 @@ class IATO_MCP_Auth {
 			'error_message'   => $message,
 			'duration_ms'     => 0,
 			'auth_user_id'    => $owner_id,
-			// No credential is set for a rejected request; name the one presented.
-			'credential_kind' => isset( $args['client_id'] ) ? 'oauth' : 'site_key',
+			// No credential is set for a rejected request; name the one presented ('' for none).
+			'credential_kind' => $kind ?? ( isset( $args['client_id'] ) ? 'oauth' : 'site_key' ),
 			'client_id'       => $args['client_id'] ?? null,
 		] );
 	}
@@ -335,7 +339,7 @@ class IATO_MCP_Auth {
 		// user, so they are resolved before the site-key configuration check:
 		// an OAuth client keeps working even if the key option were empty.
 		if ( null !== $bearer && str_starts_with( $bearer, self::OAUTH_ACCESS_PREFIX ) ) {
-			return self::authenticate_oauth_token( $bearer );
+			return self::authenticate_oauth_token( $bearer, $request );
 		}
 
 		$stored_key = sanitize_text_field( get_option( 'iato_mcp_key', '' ) );
@@ -372,6 +376,7 @@ class IATO_MCP_Auth {
 				self::$legacy_unbound       = true;
 				self::$site_key_full_access = true;
 				self::$credential           = [ 'kind' => 'site_key', 'user_id' => 0 ];
+				IATO_MCP_Connections::identify( 'site_key', 0, IATO_MCP_Connections::SITE_KEY );
 				return true;
 			}
 
@@ -395,6 +400,7 @@ class IATO_MCP_Auth {
 
 			self::run_as( $owner );
 			self::$credential = [ 'kind' => 'site_key', 'user_id' => (int) $owner->ID ];
+			IATO_MCP_Connections::identify( 'site_key', (int) $owner->ID, IATO_MCP_Connections::SITE_KEY );
 			return true;
 		}
 
@@ -413,6 +419,7 @@ class IATO_MCP_Auth {
 				self::$authenticated      = true;
 				self::$authenticated_user = $user;
 				self::$credential         = [ 'kind' => 'application_password', 'user_id' => (int) $user->ID ];
+				IATO_MCP_Connections::identify( 'application_password', (int) $user->ID, self::application_password_key() );
 
 				// Content written through MCP is filtered like a non-administrator's
 				// (1.13.0): the AI client is the actor, whatever the user's role.
@@ -441,11 +448,33 @@ class IATO_MCP_Auth {
 			);
 		}
 
-		return new WP_Error(
-			'iato_mcp_unauthorized',
-			__( 'Authentication required. Use Authorization: Bearer <your-mcp-key> or a WordPress Application Password (Basic auth).', 'iato-mcp' ),
-			[ 'status' => 401 ]
+		$message = __( 'Authentication required. Use Authorization: Bearer <your-mcp-key> or a WordPress Application Password (Basic auth).', 'iato-mcp' );
+		// 1.23.0: an AI client's first request, before it signs in, arrives like this, so the
+		// row shows that the client reached the site and at which address. Only the scheme of
+		// an Authorization header is kept, never its value.
+		$label = class_exists( 'IATO_MCP_OAuth' ) ? IATO_MCP_OAuth::label_of_route( (string) $request->get_route() ) : null;
+		self::log_rejection(
+			'iato_mcp_no_credentials',
+			$message,
+			0,
+			[
+				'address'       => null !== $label ? IATO_MCP_OAuth::address_name( $label ) : (string) $request->get_route(),
+				'authorization' => $header ? strtolower( (string) strtok( $header, ' ' ) ) : 'none',
+			],
+			'',
+			true
 		);
+		return new WP_Error( 'iato_mcp_unauthorized', $message, [ 'status' => 401 ] );
+	}
+
+	/**
+	 * The connection key of the Application Password WordPress accepted for this request,
+	 * or '' when the Basic auth was checked by another plugin (1.23.0): there is then no
+	 * password to attach permissions to.
+	 */
+	private static function application_password_key(): string {
+		$uuid = function_exists( 'rest_get_authenticated_app_password' ) ? rest_get_authenticated_app_password() : null;
+		return is_string( $uuid ) && '' !== $uuid ? IATO_MCP_Connections::key_for_password( $uuid ) : '';
 	}
 
 	/**
@@ -468,7 +497,7 @@ class IATO_MCP_Auth {
 	 * its refresh token, which fails with invalid_grant for a dead grant and
 	 * sends the user back to consent.
 	 */
-	private static function authenticate_oauth_token( string $token ): bool|WP_Error {
+	private static function authenticate_oauth_token( string $token, WP_REST_Request $request ): bool|WP_Error {
 		$refuse = function ( string $message, int $user_id = 0, ?string $log_code = null, array $log_args = [] ): WP_Error {
 			self::$token_refused = true;
 			if ( null !== $log_code ) {
@@ -502,6 +531,25 @@ class IATO_MCP_Auth {
 			return $refuse( __( 'Access token expired. Refresh the token or reconnect the application.', 'iato-mcp' ) );
 		}
 
+		// 1.23.0: a token works only at the address it was approved for, so a client that
+		// mixes up two connectors cannot run one agent with the other's permissions.
+		// /rollback has one address, and takes any of them.
+		$label = IATO_MCP_OAuth::label_of_route( (string) $request->get_route() );
+		if ( $label !== (string) ( $row['grant_label'] ?? '' ) && '/iato-mcp/v1/rollback' !== rtrim( strtolower( (string) $request->get_route() ), "/\n" ) ) {
+			// Logged: it is what a client that mixes up two connectors looks like.
+			return $refuse(
+				__( 'This access token was issued for another address of this site. Connect to this address separately.', 'iato-mcp' ),
+				(int) $row['user_id'],
+				'iato_mcp_token_wrong_address',
+				[
+					'client_id'     => (string) $row['client_id'],
+					'grant_id'      => (string) $row['grant_id'],
+					'address'       => null !== $label ? IATO_MCP_OAuth::address_name( $label ) : (string) $request->get_route(),
+					'token_address' => IATO_MCP_OAuth::address_name( (string) ( $row['grant_label'] ?? '' ) ),
+				]
+			);
+		}
+
 		$user_id = (int) $row['user_id'];
 		$admin   = self::administrator_state( $user_id );
 		$args    = [ 'client_id' => (string) $row['client_id'], 'grant_id' => (string) $row['grant_id'] ];
@@ -523,6 +571,7 @@ class IATO_MCP_Auth {
 
 		self::run_as( $admin['user'] );
 		self::$credential = [ 'kind' => 'oauth', 'user_id' => $user_id ] + $args;
+		IATO_MCP_Connections::identify( 'oauth', $user_id, IATO_MCP_Connections::key_for_grant( $args['grant_id'] ) );
 
 		// "Last used" for the Settings screen, written at most once a minute.
 		$last = (string) ( $row['last_used_at'] ?? '' );
@@ -658,6 +707,15 @@ class IATO_MCP_Auth {
 			);
 		}
 
+		// 1.23.0: what this connection may touch, whoever it runs as. Before the site key's
+		// pass below, because a site key can have limits too.
+		if ( in_array( $cap, [ 'read_post', 'edit_post', 'delete_post' ], true ) && isset( $args[0] ) ) {
+			$refusal = IATO_MCP_Connection_Policy::object_refusal( $cap, (int) $args[0] );
+			if ( null !== $refusal ) {
+				return $refusal;
+			}
+		}
+
 		// Unbound site-key path: documented full admin access, decided by the
 		// explicit flag set in authenticate(), never by the absence of a user
 		// (an unauthenticated visitor is also user 0 but never gets here, because
@@ -768,7 +826,9 @@ class IATO_MCP_Auth {
 			$post_id = (int) $parent->ID;
 		}
 		if ( 'elementor_library' === (string) ( $post->post_type ?? '' ) ) {
-			return self::require_cap( 'manage_options' );
+			// 1.23.0: the capability asked for here names no post, so what the connection
+			// may read is asked separately.
+			return IATO_MCP_Connection_Policy::object_refusal( 'read_post', $post_id ) ?? self::require_cap( 'manage_options' );
 		}
 		$read = self::require_cap( 'read_post', $post_id );
 		if ( is_wp_error( $read ) ) {
