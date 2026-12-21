@@ -41,6 +41,7 @@ W cp "$SRC/mu-menu-locations-test.php" "$MU"
 export KEY=$(W wp option get iato_mcp_key)
 W wp user get author --field=ID >/dev/null 2>&1 || W wp user create author author@example.test --role=author --user_pass=author-pass >/dev/null
 export PW_AUTHOR=$(W wp user application-password create author live-menus-$(date +%s) --porcelain)
+W wp eval-file wp-content/plugins/mcp-wordpress/tests/wp-env/allow-connections.php >/dev/null # 1.23.0: a new credential needs permissions.
 python3 -I "$REPO/tests/wp-env/menu-tools-live.py"
 rc=$?
 cleanup

@@ -101,6 +101,7 @@ class IATO_MCP_OAuth_Store {
 			client_id VARCHAR(255) NOT NULL,
 			user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
 			redirect_uri TEXT DEFAULT NULL,
+			label VARCHAR(40) DEFAULT NULL,
 			granted_at DATETIME NOT NULL,
 			revoked_at DATETIME DEFAULT NULL,
 			revoked_reason VARCHAR(32) DEFAULT NULL,
@@ -258,10 +259,12 @@ class IATO_MCP_OAuth_Store {
 	// ── Grants ────────────────────────────────────────────────────────────
 
 	/**
-	 * @param array{grant_id:string,client_id:string,user_id:int,redirect_uri:?string,granted_at:string} $row
+	 * @param array{grant_id:string,client_id:string,user_id:int,redirect_uri:?string,granted_at:string,label?:?string} $row
+	 *        label (1.23.0): the labelled MCP address it was approved for, null for the plain one.
 	 */
 	public function insert_grant( array $row ): bool {
 		global $wpdb;
+		$label = $row['label'] ?? null;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Custom table write.
 		$ok = $wpdb->insert(
 			self::grants_table(),
@@ -271,8 +274,8 @@ class IATO_MCP_OAuth_Store {
 				'user_id'      => (int) $row['user_id'],
 				'redirect_uri' => $row['redirect_uri'] ?? null,
 				'granted_at'   => $row['granted_at'],
-			],
-			[ '%s', '%s', '%d', '%s', '%s' ]
+			] + ( null !== $label ? [ 'label' => $label ] : [] ), // Left out when there is none, for a table without the column.
+			array_merge( [ '%s', '%s', '%d', '%s', '%s' ], null !== $label ? [ '%s' ] : [] )
 		);
 		return false !== $ok && $ok > 0;
 	}
@@ -291,6 +294,23 @@ class IATO_MCP_OAuth_Store {
 		$row['id']      = (int) $row['id'];
 		$row['user_id'] = (int) $row['user_id'];
 		return $row;
+	}
+
+	/** The ID of the last authorization a client was given for one address (1.23.0), revoked or not. */
+	public function latest_grant( string $client_id, string $label ): ?string {
+		global $wpdb;
+		$suppress = $wpdb->suppress_errors( true ); // A table without the column has no labels to look for.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Custom table read.
+		$grant_id = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT grant_id FROM %i WHERE client_id = %s AND COALESCE(label, '') = %s ORDER BY granted_at DESC, id DESC LIMIT 1",
+				self::grants_table(),
+				$client_id,
+				$label
+			)
+		);
+		$wpdb->suppress_errors( $suppress );
+		return is_string( $grant_id ) ? $grant_id : null;
 	}
 
 	/**
@@ -385,8 +405,8 @@ class IATO_MCP_OAuth_Store {
 	}
 
 	/**
-	 * The token row joined with its grant: `grant_revoked_at` and
-	 * `grant_granted_at` come from the grants table, and `grant_missing` is
+	 * The token row joined with its grant: `grant_revoked_at`, `grant_granted_at` and
+	 * `grant_label` come from the grants table, and `grant_missing` is
 	 * true when no grant row exists. Consumers treat a missing grant exactly
 	 * like a revoked one (IATO_MCP_OAuth::grant_is_dead()): a token that
 	 * cannot be tied to an authorization is refused.
@@ -394,20 +414,13 @@ class IATO_MCP_OAuth_Store {
 	 * @return array<string,mixed>|null
 	 */
 	public function find_token( string $token_hash ): ?array {
-		global $wpdb;
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Custom table read.
-		$row = $wpdb->get_row(
-			$wpdb->prepare(
-				'SELECT t.*, g.grant_id AS grant_row_id, g.revoked_at AS grant_revoked_at, g.granted_at AS grant_granted_at
-				 FROM %i t LEFT JOIN %i g ON g.grant_id = t.grant_id
-				 WHERE t.token_hash = %s',
-				self::tokens_table(),
-				self::grants_table(),
-				$token_hash
-			),
-			ARRAY_A
-		);
-		if ( ! is_array( $row ) ) {
+		$row = $this->token_row( $token_hash, true );
+		if ( null === $row && IATO_MCP_Schema::missing_columns( self::grants_table(), [ 'label' ] ) ) {
+			// 1.23.0: a site whose table could not be altered. No connection there has a
+			// label, and the ones it has must not stop working.
+			$row = $this->token_row( $token_hash, false );
+		}
+		if ( null === $row ) {
 			return null;
 		}
 		$row['id']            = (int) $row['id'];
@@ -415,6 +428,27 @@ class IATO_MCP_OAuth_Store {
 		$row['grant_missing'] = null === $row['grant_row_id'];
 		unset( $row['grant_row_id'] );
 		return $row;
+	}
+
+	private function token_row( string $token_hash, bool $with_label ): ?array {
+		global $wpdb;
+		$label    = $with_label ? 'g.label' : 'NULL';
+		$suppress = $wpdb->suppress_errors( true );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Custom table read.
+		$row = $wpdb->get_row(
+			$wpdb->prepare(
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $label is one of the two literals above.
+				"SELECT t.*, g.grant_id AS grant_row_id, g.revoked_at AS grant_revoked_at, g.granted_at AS grant_granted_at, {$label} AS grant_label
+				 FROM %i t LEFT JOIN %i g ON g.grant_id = t.grant_id
+				 WHERE t.token_hash = %s",
+				self::tokens_table(),
+				self::grants_table(),
+				$token_hash
+			),
+			ARRAY_A
+		);
+		$wpdb->suppress_errors( $suppress );
+		return is_array( $row ) ? $row : null;
 	}
 
 	/**
@@ -468,7 +502,7 @@ class IATO_MCP_OAuth_Store {
 	 * Active grants: unrevoked grants that still have a live access or
 	 * refresh token at $now, with the client name.
 	 *
-	 * @return array<int,array{grant_id:string,client_id:string,client_name:string,user_id:int,redirect_uri:string,connected_at:string,last_used_at:?string,expires_at:string}>
+	 * @return array<int,array{grant_id:string,client_id:string,client_name:string,user_id:int,redirect_uri:string,label:string,connected_at:string,last_used_at:?string,expires_at:string}>
 	 */
 	public function list_active_grants( string $now ): array {
 		global $wpdb;
@@ -478,13 +512,13 @@ class IATO_MCP_OAuth_Store {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Custom table read.
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT g.grant_id, g.client_id, g.user_id, g.granted_at AS connected_at, g.redirect_uri,
+				"SELECT g.grant_id, g.client_id, g.user_id, g.granted_at AS connected_at, g.redirect_uri, g.label,
 				        MAX(t.last_used_at) AS last_used_at, MAX(t.expires_at) AS expires_at,
 				        (SELECT c.client_name FROM %i c WHERE c.client_id = g.client_id LIMIT 1) AS client_name
 				 FROM %i g JOIN %i t ON t.grant_id = g.grant_id
 				 WHERE g.revoked_at IS NULL AND t.revoked_at IS NULL AND t.expires_at > %s
 				   AND ((t.kind = 'refresh' AND t.used_at IS NULL) OR t.kind = 'access')
-				 GROUP BY g.grant_id, g.client_id, g.user_id, g.granted_at, g.redirect_uri
+				 GROUP BY g.grant_id, g.client_id, g.user_id, g.granted_at, g.redirect_uri, g.label
 				 ORDER BY g.granted_at DESC",
 				$clients,
 				$grants,
@@ -501,9 +535,28 @@ class IATO_MCP_OAuth_Store {
 			$r['client_name']  = (string) ( $r['client_name'] ?? '' );
 			$r['redirect_uri'] = (string) ( $r['redirect_uri'] ?? '' );
 			$r['connected_at'] = (string) ( $r['connected_at'] ?? '' );
+			$r['label']        = (string) ( $r['label'] ?? '' );
 		}
 		unset( $r );
 		return $rows;
+	}
+
+	/**
+	 * Every grant that has not been revoked, with a live token or not (1.23.0).
+	 *
+	 * @return array<int,array{grant_id:string,user_id:int,granted_at:string}>|null Null when the database could not say.
+	 */
+	public function unrevoked_grants(): ?array {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Custom table read, once, at the upgrade.
+		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT grant_id, user_id, granted_at FROM %i WHERE revoked_at IS NULL', self::grants_table() ), ARRAY_A );
+		if ( '' !== (string) $wpdb->last_error ) {
+			return null;
+		}
+		return array_map(
+			static fn( array $row ): array => [ 'grant_id' => (string) $row['grant_id'], 'user_id' => (int) $row['user_id'], 'granted_at' => (string) $row['granted_at'] ],
+			is_array( $rows ) ? $rows : []
+		);
 	}
 
 	public function count_active_grants( string $now ): int {

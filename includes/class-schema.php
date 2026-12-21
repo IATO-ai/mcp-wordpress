@@ -25,7 +25,7 @@ class IATO_MCP_Schema {
 	public const OPTION = 'iato_mcp_schema_version';
 
 	/** The schema version this code expects. Bump when adding a step. */
-	public const VERSION = 7;
+	public const VERSION = 8;
 
 	/** Option describing a table problem. It exists only while there is one. */
 	public const HEALTH_OPTION = 'iato_mcp_schema_health';
@@ -67,6 +67,7 @@ class IATO_MCP_Schema {
 			5 => [ self::class, 'step_receipt_retention' ],
 			6 => [ self::class, 'step_element_cache_refresh' ],
 			7 => [ self::class, 'step_repair_tables' ],
+			8 => [ self::class, 'step_connections' ],
 		];
 	}
 
@@ -202,6 +203,17 @@ class IATO_MCP_Schema {
 	 */
 	public static function step_repair_tables(): void {
 		self::repair();
+	}
+
+	/**
+	 * 8 (1.23.0): the tables behind per-connection permissions, the OAuth grants' label
+	 * column, and Full access for every connection that exists now, so the upgrade
+	 * changes nothing for it. Never throws, as step 7. A replay makes the tables again
+	 * and grants nothing (IATO_MCP_Connections::seed()).
+	 */
+	public static function step_connections(): void {
+		self::repair();
+		IATO_MCP_Connections::seed_or_wait();
 	}
 
 	// ── Table health ─────────────────────────────────────────────────────
@@ -361,6 +373,7 @@ class IATO_MCP_Schema {
 		IATO_MCP_Call_Log::create_table();
 		IATO_MCP_Media_Phase_Log::create_table();
 		IATO_MCP_OAuth_Store::create_tables();
+		IATO_MCP_Connection_Store::create_tables();
 	}
 
 	/** @return array<string,string> table name => CREATE TABLE statement */
@@ -372,7 +385,7 @@ class IATO_MCP_Schema {
 			IATO_MCP_Change_Receipt::table_name()  => IATO_MCP_Change_Receipt::schema_sql(),
 			IATO_MCP_Call_Log::table_name()        => IATO_MCP_Call_Log::schema_sql(),
 			IATO_MCP_Media_Phase_Log::table_name() => IATO_MCP_Media_Phase_Log::schema_sql(),
-		] + IATO_MCP_OAuth_Store::schema_sql();
+		] + IATO_MCP_OAuth_Store::schema_sql() + IATO_MCP_Connection_Store::schema_sql();
 	}
 
 	/** @return array<string,string> lower-case column name => lower-case type; empty when unreadable */

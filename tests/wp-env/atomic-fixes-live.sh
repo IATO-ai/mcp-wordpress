@@ -69,4 +69,5 @@ export MIXED_SRC=$(W wp post list --post_type=page --name=iato-fixture-mixed --f
 export CLASSIC_SRC=$(W wp post list --post_type=page --name=iato-fixture-classic-only --field=ID)
 if [ -z "$ATOMIC_SRC" ] || [ -z "$MIXED_SRC" ] || [ -z "$CLASSIC_SRC" ]; then echo "run tests/wp-env/create-fixture-pages.php first"; exit 2; fi
 echo "target=$TARGET elementor=$(W wp plugin get elementor --field=version) owner=$OWNER admin=$ADMIN_ID author=$AUTHOR_ID"
+W wp eval-file wp-content/plugins/mcp-wordpress/tests/wp-env/allow-connections.php >/dev/null # 1.23.0: a new credential needs permissions.
 python3 -I -u tests/wp-env/atomic-fixes-live.py

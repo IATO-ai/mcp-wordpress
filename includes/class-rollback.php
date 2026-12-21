@@ -62,6 +62,14 @@ class IATO_MCP_Rollback {
 			return $auth_check;
 		}
 
+		// 1.23.0: this route does what the rollback tool does, so a connection that may not
+		// use the tool may not use this either.
+		$refusal = IATO_MCP_Connection_Policy::refuse_connection() ?? IATO_MCP_Connection_Policy::refuse_tool( 'rollback' );
+		if ( null !== $refusal ) {
+			IATO_MCP_Connection_Policy::log( 'rollback', $refusal );
+			return $refusal;
+		}
+
 		if ( ! preg_match( '/^wr_[a-f0-9]{16}$/', $change_id ) ) {
 			return new WP_Error( 'invalid_change_id', 'change_id must match ^wr_[a-f0-9]{16}$', [ 'status' => 400 ] );
 		}

@@ -2997,7 +2997,9 @@ class IATO_MCP_Elementor_Concurrency {
 	}
 
 	private static function transient_name( int $user_id, string $tool, string $key ): string {
-		$digest = hash( 'sha256', $user_id . '|' . $tool . '|' . $key );
+		// 1.23.0: per connection too. Two can act as one user, and a reply kept for one holds
+		// page content the other may not be allowed to read.
+		$digest = hash( 'sha256', $user_id . '|' . IATO_MCP_Connections::current_key() . '|' . $tool . '|' . $key );
 		return 'iato_mcp_idem_' . substr( $digest, 0, 40 );
 	}
 

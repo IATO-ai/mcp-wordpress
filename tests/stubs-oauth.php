@@ -44,6 +44,11 @@ if ( ! function_exists( 'home_url' ) ) {
 		return IATO_Test_OAuth_State::$home_url . $path;
 	}
 }
+if ( ! function_exists( 'rest_get_url_prefix' ) ) {
+	function rest_get_url_prefix(): string {
+		return 'wp-json';
+	}
+}
 if ( ! function_exists( 'rest_url' ) ) {
 	function rest_url( string $path = '' ): string {
 		return IATO_Test_OAuth_State::$home_url . '/wp-json/' . ltrim( $path, '/' );
@@ -156,6 +161,7 @@ final class IATO_Test_OAuth_Store extends IATO_MCP_OAuth_Store {
 			'client_id'      => $row['client_id'],
 			'user_id'        => (int) $row['user_id'],
 			'redirect_uri'   => $row['redirect_uri'] ?? null,
+			'label'          => $row['label'] ?? null,
 			'granted_at'     => $row['granted_at'],
 			'revoked_at'     => null,
 			'revoked_reason' => null,
@@ -250,6 +256,7 @@ final class IATO_Test_OAuth_Store extends IATO_MCP_OAuth_Store {
 				$t['grant_missing']    = null === $g;
 				$t['grant_revoked_at'] = $g['revoked_at'] ?? null;
 				$t['grant_granted_at'] = $g['granted_at'] ?? null;
+				$t['grant_label']      = $g['label'] ?? null;
 				return $t;
 			}
 		}
@@ -316,6 +323,7 @@ final class IATO_Test_OAuth_Store extends IATO_MCP_OAuth_Store {
 						'client_name'  => $this->clients[ $g['client_id'] ]['client_name'] ?? '',
 						'user_id'      => $g['user_id'],
 						'redirect_uri' => (string) ( $g['redirect_uri'] ?? '' ),
+						'label'        => (string) ( $g['label'] ?? '' ),
 						'connected_at' => (string) $g['granted_at'],
 						'last_used_at' => null,
 						'expires_at'   => $t['expires_at'],
@@ -334,6 +342,23 @@ final class IATO_Test_OAuth_Store extends IATO_MCP_OAuth_Store {
 		}
 		usort( $out, fn( $a, $b ) => strcmp( $b['connected_at'], $a['connected_at'] ) );
 		return $out;
+	}
+
+	public function latest_grant( string $client_id, string $label ): ?string {
+		$found = null;
+		foreach ( $this->grants as $id => $g ) {
+			if ( $g['client_id'] === $client_id && (string) ( $g['label'] ?? '' ) === $label && ( null === $found || $g['granted_at'] >= $this->grants[ $found ]['granted_at'] ) ) {
+				$found = $id;
+			}
+		}
+		return $found;
+	}
+
+	/** Test switch: the grants table cannot be read. */
+	public bool $fail_reads = false;
+
+	public function unrevoked_grants(): ?array {
+		return $this->fail_reads ? null : array_values( array_filter( $this->grants, static fn( array $g ): bool => null === $g['revoked_at'] ) );
 	}
 
 	/** Test helper: the row for a raw token value. */

@@ -237,7 +237,7 @@ class IATO_MCP_Settings {
 	];
 
 	/** Tool descriptions for UI display. */
-	private const TOOL_DESCRIPTIONS = [
+	public const TOOL_DESCRIPTIONS = [
 		'get_site_info'            => 'Basic site information and health',
 		'get_site_settings'        => 'WordPress settings (admin only)',
 		'update_site_settings'     => 'Set site title, tagline, home page, icon and logo (admin only)',
@@ -317,7 +317,7 @@ class IATO_MCP_Settings {
 	];
 
 	/** Tool groupings for UI categories. */
-	private const TOOL_CATEGORIES = [
+	public const TOOL_CATEGORIES = [
 		'Content'       => [ 'get_posts', 'get_post', 'create_post', 'update_post', 'update_post_content_patch', 'search_posts', 'get_post_meta', 'update_post_meta', 'set_page_settings', 'set_featured_image' ],
 		'Site'          => [ 'get_site_info', 'get_site_settings', 'update_site_settings', 'get_custom_css', 'update_custom_css' ],
 		'SEO'           => [ 'get_seo_data', 'update_seo_data', 'update_canonical', 'update_structured_data' ],
@@ -756,7 +756,7 @@ class IATO_MCP_Settings {
 
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only view switcher; no state mutation occurs from this parameter.
 		$active_tab = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : 'general';
-		if ( ! in_array( $active_tab, [ 'general', 'diagnostics', IATO_MCP_Page_Assets_Admin::TAB ], true ) ) {
+		if ( ! in_array( $active_tab, [ 'general', IATO_MCP_Connections_Admin::TAB, 'diagnostics', IATO_MCP_Page_Assets_Admin::TAB ], true ) ) {
 			$active_tab = 'general';
 		}
 
@@ -764,6 +764,10 @@ class IATO_MCP_Settings {
 			'general'     => [
 				'label' => __( 'General', 'iato-mcp' ),
 				'url'   => admin_url( 'options-general.php?page=' . self::PAGE_SLUG ),
+			],
+			IATO_MCP_Connections_Admin::TAB => [
+				'label' => __( 'Connections', 'iato-mcp' ),
+				'url'   => IATO_MCP_Connections_Admin::url(),
 			],
 			'diagnostics' => [
 				'label' => __( 'Diagnostics', 'iato-mcp' ),
@@ -775,7 +779,7 @@ class IATO_MCP_Settings {
 			],
 		];
 
-		if ( 'diagnostics' === $active_tab || IATO_MCP_Page_Assets_Admin::TAB === $active_tab ) {
+		if ( 'general' !== $active_tab ) {
 			?>
 			<div class="iato-wrap">
 				<div class="iato-header">
@@ -798,6 +802,8 @@ class IATO_MCP_Settings {
 				<?php
 				if ( 'diagnostics' === $active_tab ) {
 					IATO_MCP_Diagnostics::render();
+				} elseif ( IATO_MCP_Connections_Admin::TAB === $active_tab ) {
+					IATO_MCP_Connections_Admin::render();
 				} else {
 					IATO_MCP_Page_Assets_Admin::render();
 				}
@@ -924,7 +930,7 @@ class IATO_MCP_Settings {
 									<?php esc_html_e( 'Regenerate', 'iato-mcp' ); ?>
 								</a>
 							</div>
-							<p class="iato-hint"><?php esc_html_e( 'Used in the Authorization: Bearer header. Keep this secret.', 'iato-mcp' ); ?></p>
+							<p class="iato-hint"><?php esc_html_e( 'Used in the Authorization: Bearer header. Keep this secret.', 'iato-mcp' ); ?> <a href="<?php echo esc_url( IATO_MCP_Connections_Admin::url( [ 'connection' => IATO_MCP_Connections::SITE_KEY ] ) ); ?>"><?php esc_html_e( 'Choose what it may do', 'iato-mcp' ); ?></a></p>
 						</div>
 					</div>
 
@@ -1311,6 +1317,7 @@ class IATO_MCP_Settings {
 		wp_register_script( 'iato-mcp-admin-settings', false, [], IATO_MCP_VERSION, true );
 		wp_enqueue_script( 'iato-mcp-admin-settings' );
 		wp_add_inline_script( 'iato-mcp-admin-settings', self::get_inline_scripts() );
+		wp_add_inline_script( 'iato-mcp-admin-settings', IATO_MCP_Connections_Admin::get_inline_script() );
 		wp_localize_script( 'iato-mcp-admin-settings', 'iatoMcpSettings', [
 			'ajaxUrl'      => admin_url( 'admin-ajax.php' ),
 			'testKeyNonce' => wp_create_nonce( 'iato_mcp_test_api_key' ),
@@ -2485,7 +2492,7 @@ JS;
 					?>
 				</span>
 			</div>
-			<p class="iato-card-desc"><?php esc_html_e( 'AI clients that connected through OAuth (for example the Claude connector). Each one holds its own token, acts as the administrator who approved it, and can be revoked here without affecting the other connections or the API key above.', 'iato-mcp' ); ?></p>
+			<p class="iato-card-desc"><?php esc_html_e( 'AI clients that connected through OAuth (for example the Claude connector). Each one holds its own token, acts as the administrator who approved it, and can be revoked here without affecting the other connections or the API key above.', 'iato-mcp' ); ?> <a href="<?php echo esc_url( IATO_MCP_Connections_Admin::url() ); ?>"><?php esc_html_e( 'Choose what each one may do', 'iato-mcp' ); ?></a></p>
 
 			<?php if ( empty( $grants ) ) : ?>
 				<p class="iato-hint"><?php esc_html_e( 'No OAuth clients are connected.', 'iato-mcp' ); ?></p>
@@ -2574,7 +2581,8 @@ JS;
 			add_settings_error( 'iato_mcp_oauth', 'iato_mcp_oauth_revoke_noop', __( 'That connection was already revoked or had expired.', 'iato-mcp' ), 'error' );
 		}
 		set_transient( 'settings_errors', get_settings_errors(), 30 );
-		wp_safe_redirect( admin_url( 'options-general.php?page=' . self::PAGE_SLUG . '&settings-updated=true' ) );
+		$from_connections = IATO_MCP_Connections_Admin::TAB === ( $_POST['return_tab'] ?? '' ); // 1.23.0
+		wp_safe_redirect( $from_connections ? IATO_MCP_Connections_Admin::url( [ 'settings-updated' => 'true' ] ) : admin_url( 'options-general.php?page=' . self::PAGE_SLUG . '&settings-updated=true' ) );
 		exit;
 	}
 

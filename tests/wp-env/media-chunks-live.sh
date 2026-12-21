@@ -46,6 +46,7 @@ $wpdb->insert($wpdb->prefix."iato_mcp_oauth_clients",["client_id"=>"live-chunks-
 $wpdb->insert($wpdb->prefix."iato_mcp_oauth_grants",["grant_id"=>"live-chunks-grant","client_id"=>"live-chunks-client","user_id"=>$uid,"redirect_uri"=>"http://localhost/cb","granted_at"=>$now]);
 $wpdb->insert($wpdb->prefix."iato_mcp_oauth_tokens",["kind"=>"access","token_hash"=>hash("sha256",$token),"grant_id"=>"live-chunks-grant","client_id"=>"live-chunks-client","user_id"=>$uid,"redirect_uri"=>"http://localhost/cb","granted_at"=>$now,"created_at"=>$now,"expires_at"=>gmdate("Y-m-d H:i:s",time()+3600)]);
 echo $token;')
+W wp eval-file wp-content/plugins/mcp-wordpress/tests/wp-env/allow-connections.php >/dev/null # 1.23.0: a new credential needs permissions.
 python3 -I "$REPO/tests/wp-env/media-chunks-live.py"
 rc=$?
 cleanup

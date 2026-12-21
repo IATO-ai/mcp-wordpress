@@ -365,24 +365,7 @@ IATO_MCP_Server::register_tool(
 			// cloning workflows also need ast-banner-title-visibility, ast-featured-img,
 			// site-content-style, etc. Callers who want the narrower set can pass
 			// explicit inherit_keys.
-			$default_keys = [
-				// Astra layout overrides (per-post).
-				'site-post-title',
-				'site-sidebar-layout',
-				'site-content-layout',
-				'site-content-style',
-				'site-sidebar-style',
-				'ast-main-header-display',
-				'ast-global-header-display',
-				'ast-banner-title-visibility',
-				'ast-breadcrumbs-content',
-				'ast-featured-img',
-				'footer-sml-layout',
-				// WordPress / Elementor.
-				'_wp_page_template',
-				'_elementor_page_settings',
-				'_elementor_template_type',
-			];
+			$default_keys = IATO_MCP_Meta_Policy::INHERIT_DEFAULT_KEYS;
 			$keys = isset( $args['inherit_keys'] ) && is_array( $args['inherit_keys'] )
 				? array_values( array_filter( array_map( 'strval', $args['inherit_keys'] ) ) )
 				: $default_keys;

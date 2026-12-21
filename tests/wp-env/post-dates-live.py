@@ -382,6 +382,7 @@ for cap in ('read', 'edit_posts', 'edit_published_posts'):
 NP_LOGIN = f'{T}-nopublish'
 NP = int(run('wp', 'user', 'create', NP_LOGIN, f'{NP_LOGIN}@example.test', '--role=iato-dates-no-publish', '--porcelain')[-1])
 PASSWORDS[NP_LOGIN] = run('wp', 'user', 'application-password', 'create', NP_LOGIN, 'live-dates-np', '--porcelain')[-1]
+run('wp', 'eval-file', 'wp-content/plugins/mcp-wordpress/tests/wp-env/allow-connections.php')
 LIVE = fixture('no publish', date=ORIGINAL, author=NP)
 r = call('update_post', {'id': LIVE, 'date': PAST}, NP_LOGIN)
 record('without publish_posts, a published post can still take a past date', post(LIVE).get('date') == PAST_LOCAL, r)

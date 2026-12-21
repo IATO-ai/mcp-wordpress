@@ -444,6 +444,7 @@ CSS;
 			<h2><?php esc_html_e( 'Recent MCP calls', 'iato-mcp' ); ?></h2>
 			<p style="color:#6b7280;font-size:13px">
 				<?php esc_html_e( 'Last 50 JSON-RPC requests handled by the MCP endpoint. Useful for debugging Claude Desktop connection and tool calls.', 'iato-mcp' ); ?>
+				<?php esc_html_e( 'The oauth rows are the steps of an AI client signing in (registration, the consent screen, the token exchange), and an auth row with no_credentials is a client reaching the address before it has signed in. When a client cannot connect, the last step listed is the one that failed, or the step after it never reached this site.', 'iato-mcp' ); ?>
 			</p>
 
 			<?php if ( empty( $rows ) ) : ?>
@@ -461,6 +462,7 @@ CSS;
 							<th><?php esc_html_e( 'Status', 'iato-mcp' ); ?></th>
 							<th><?php esc_html_e( 'Duration', 'iato-mcp' ); ?></th>
 							<th><?php esc_html_e( 'Error', 'iato-mcp' ); ?></th>
+							<th><?php esc_html_e( 'Details', 'iato-mcp' ); ?></th>
 						</tr>
 					</thead>
 					<tbody>
@@ -490,6 +492,7 @@ CSS;
 										<code><?php echo esc_html( $err_code ); ?></code> <?php echo esc_html( $err_msg ); ?>
 									<?php endif; ?>
 								</td>
+								<td style="font-size:12px;color:#4b5563"><?php echo esc_html( self::describe_details( $r ) ); ?></td>
 							</tr>
 						<?php endforeach; ?>
 					</tbody>
@@ -556,6 +559,45 @@ CSS;
 			$parts[] = null !== $name ? $name : $client;
 		}
 		return implode( ' · ', $parts );
+	}
+
+	/**
+	 * For sign-in rows (oauth, auth, 1.23.0): the address, the limit or grant involved and
+	 * where the request came from. Other rows show nothing here: their arguments can hold
+	 * post content.
+	 */
+	public static function describe_details( array $row ): string {
+		$method = (string) ( $row['rpc_method'] ?? '' );
+		if ( 'oauth' !== $method && 'auth' !== $method ) {
+			return '';
+		}
+		$args   = json_decode( (string) ( $row['request_args'] ?? '' ), true );
+		$args   = is_array( $args ) ? $args : [];
+		$labels = [
+			'address'        => __( 'address', 'iato-mcp' ),
+			'token_address'  => __( 'token is for', 'iato-mcp' ),
+			'client_name'    => __( 'client', 'iato-mcp' ),
+			'grant_type'     => __( 'grant type', 'iato-mcp' ),
+			'preset'         => __( 'preset', 'iato-mcp' ),
+			'reason'         => __( 'reason', 'iato-mcp' ),
+			'limit'          => __( 'limit reached', 'iato-mcp' ),
+			'retry_after'    => __( 'seconds left', 'iato-mcp' ),
+			'redirect_hosts' => __( 'returns to', 'iato-mcp' ),
+			'authorization'  => __( 'credentials sent', 'iato-mcp' ),
+		];
+		$parts = [];
+		foreach ( $labels as $key => $label ) {
+			if ( isset( $args[ $key ] ) && is_scalar( $args[ $key ] ) && '' !== (string) $args[ $key ] ) {
+				$parts[] = $label . ': ' . $args[ $key ];
+			}
+		}
+		$ip = trim( (string) ( $row['ip_address'] ?? '' ) );
+		$ua = trim( (string) ( $row['user_agent'] ?? '' ) );
+		if ( '' !== $ip || '' !== $ua ) {
+			/* translators: 1: IP address, 2: user agent */
+			$parts[] = sprintf( __( 'from %1$s %2$s', 'iato-mcp' ), $ip, '' !== $ua ? '(' . mb_substr( $ua, 0, 80 ) . ')' : '' );
+		}
+		return trim( implode( ' · ', $parts ) );
 	}
 
 	/**

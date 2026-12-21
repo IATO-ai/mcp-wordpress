@@ -136,6 +136,22 @@ class IATO_MCP_Call_Log {
 		self::trim_old( self::MAX_ENTRIES );
 	}
 
+	/**
+	 * Whether to log a request that proved nothing about who sent it (no credentials, not
+	 * signed in, a refused registration or token request): the first one a minute for this
+	 * address and event (1.23.0). The log keeps 200 rows, and without this a scanner would
+	 * push out the rows an administrator needs. Successful steps are always logged.
+	 */
+	public static function once_a_minute( string $event ): bool {
+		$ip  = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
+		$key = 'iato_mcp_log_seen_' . md5( $ip . '|' . $event );
+		if ( false !== get_transient( $key ) ) {
+			return false;
+		}
+		set_transient( $key, 1, MINUTE_IN_SECONDS );
+		return true;
+	}
+
 	/** Do the credential columns exist yet (schema step 4)? */
 	private static function has_credential_columns(): bool {
 		return ! class_exists( 'IATO_MCP_Schema' ) || IATO_MCP_Schema::current() >= 4;

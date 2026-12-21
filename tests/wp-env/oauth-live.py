@@ -114,7 +114,7 @@ def consent(op, url):
 
 
 def decide(op, url, nonce, decision):
-    st, hd, raw = http('POST', url, urllib.parse.urlencode({'_wpnonce': nonce, 'decision': decision}), opener=op)
+    st, hd, raw = http('POST', url, urllib.parse.urlencode({'_wpnonce': nonce, 'decision': decision, 'preset': 'full'}), opener=op)
     loc = hd.get('location', '')
     q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(loc).query)) if loc else {}
     return st, loc, q

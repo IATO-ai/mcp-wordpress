@@ -77,6 +77,7 @@ export PW_EDITOR=$(W wp user application-password create assetseditor live-asset
 export PW_AUTHOR=$(W wp user application-password create assetsauthor live-assets-$STAMP --porcelain)
 export PW_CONTRIB=$(W wp user application-password create assetscontrib live-assets-$STAMP --porcelain)
 export ADMIN_PASS="${ADMIN_PASS:-password}"
+W wp eval-file wp-content/plugins/mcp-wordpress/tests/wp-env/allow-connections.php >/dev/null # 1.23.0: a new credential needs permissions.
 python3 -I "$REPO/tests/wp-env/page-assets-live.py"
 rc=$?
 # KEEP=1 leaves the pages for a browser check (it prints their URLs); run --cleanup after.

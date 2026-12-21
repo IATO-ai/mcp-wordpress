@@ -5,7 +5,8 @@
  * Registers the REST endpoint, dispatches initialize / tools/list / tools/call.
  * Transport: Streamable HTTP (one POST per request). SSE deferred to Phase 3.
  *
- * Endpoint: POST /wp-json/iato-mcp/v1/message
+ * Endpoint: POST /wp-json/iato-mcp/v1/message, and the same with a label after it
+ * (1.23.0): /wp-json/iato-mcp/v1/message/agent.
  *
  * @package IATO_MCP
  */
@@ -52,7 +53,7 @@ class IATO_MCP_Server {
 	 * Authentication is handled via the plugin-generated API key (Bearer token).
 	 */
 	public static function register_routes(): void {
-		register_rest_route( 'iato-mcp/v1', '/message', [
+		$endpoints = [
 			[
 				'methods'             => 'POST',
 				'callback'            => [ self::class, 'handle_request' ],
@@ -63,7 +64,11 @@ class IATO_MCP_Server {
 				'callback'            => [ self::class, 'handle_get' ],
 				'permission_callback' => [ 'IATO_MCP_Auth', 'authenticate' ],
 			],
-		] );
+		];
+		register_rest_route( 'iato-mcp/v1', '/message', $endpoints );
+		// 1.23.0: some clients refuse two connectors with one address. Any label works
+		// and means nothing here: what a connection may do comes from its credential.
+		register_rest_route( 'iato-mcp/v1', '/message/(?P<label>' . IATO_MCP_OAuth::LABEL_PATTERN . ')', $endpoints );
 	}
 
 	/**
@@ -105,7 +110,7 @@ class IATO_MCP_Server {
 		}
 
 		if ( 401 === $response->get_status() ) {
-			$resource_metadata_url = home_url( '/.well-known/oauth-protected-resource' );
+			$resource_metadata_url = IATO_MCP_OAuth::metadata_url( IATO_MCP_OAuth::label_of_route( $route ) ?? '' );
 			$challenge             = 'Bearer resource_metadata="' . esc_url_raw( $resource_metadata_url ) . '"';
 			// RFC 6750 §3.1: a presented-but-refused token (expired or revoked
 			// OAuth token, wrong site key) is reported as invalid_token, which
@@ -355,6 +360,10 @@ class IATO_MCP_Server {
 				unset( $args['data'] );
 			}
 		}
+		// 1.23.0: what a connection was not allowed to send is not kept either.
+		if ( null !== $code && str_starts_with( $code, 'connection_' ) ) {
+			$args = null;
+		}
 		$duration_ms = (int) round( ( microtime( true ) - $started ) * 1000 );
 
 		IATO_MCP_Call_Log::record( [
@@ -396,13 +405,14 @@ class IATO_MCP_Server {
 		// the per-tool toggle at Settings > IATO MCP can disable it, and clients
 		// feature-detecting via this response shouldn't be told the tool exists
 		// when it would return tool_not_found on call.
-		if ( class_exists( 'IATO_MCP_Settings' ) && IATO_MCP_Settings::is_tool_enabled( 'rollback' ) ) {
+		// 1.23.0: or when this connection may not use it.
+		if ( class_exists( 'IATO_MCP_Settings' ) && IATO_MCP_Settings::is_tool_enabled( 'rollback' ) && [] !== IATO_MCP_Connection_Policy::tools_of_connection( [ 'rollback' ] ) ) {
 			$capabilities['rollback'] = true;
 		}
 		// Advertise widget-grained Elementor v2 surface only when Elementor is
 		// actually active — tells clients they can hand off to v2 tools without
 		// a tools/list round-trip.
-		if ( class_exists( '\Elementor\Plugin' ) ) {
+		if ( class_exists( '\Elementor\Plugin' ) && [] !== IATO_MCP_Connection_Policy::tools_of_connection( [ 'get_elementor_widget', 'update_elementor_widget' ] ) ) {
 			// atomic_read: read tools normalise Elementor V4 (atomic) elements —
 			// e-heading / e-paragraph / e-image / e-button / e-flexbox etc. — and
 			// mark every node with schema: classic | atomic. Pure _elementor_data
@@ -421,19 +431,20 @@ class IATO_MCP_Server {
 			// write tools are correct for which builder, with a mandatory
 			// get_page_builder check-first rule before any content edit.
 			// Field added in MCP spec 2025-03-26; older clients ignore unknown fields.
-			'instructions'    => iato_mcp_build_server_instructions(),
+			// 1.23.0: a connection with limits is told about its own tools only.
+			'instructions'    => IATO_MCP_Connection_Policy::instructions( iato_mcp_build_server_instructions(), array_keys( self::$tools ) ),
 		];
 	}
 
 	/**
-	 * Handle tools/list — return all registered tool definitions.
+	 * Handle tools/list — return the registered tool definitions this connection may use.
 	 *
 	 * @return array
 	 */
 	private static function handle_tools_list(): array {
 		$tools = [];
-		foreach ( self::$tools as $name => $entry ) {
-			$tools[] = array_merge( [ 'name' => $name ], $entry['definition'] );
+		foreach ( IATO_MCP_Connection_Policy::tools_of_connection( array_keys( self::$tools ) ) as $name ) {
+			$tools[] = array_merge( [ 'name' => $name ], self::$tools[ $name ]['definition'] );
 		}
 		return [ 'tools' => $tools ];
 	}
@@ -474,10 +485,26 @@ class IATO_MCP_Server {
 	 */
 	private static function run_tool( array $params ): array|WP_Error {
 		$name      = $params['name']      ?? '';
+		$name      = is_scalar( $name ) ? (string) $name : '';
 		$arguments = $params['arguments'] ?? [];
+
+		// 1.23.0: what this connection may do comes before anything else, so a paused one
+		// or one whose permissions cannot be read learns nothing about the site's tools.
+		$refusal = IATO_MCP_Connection_Policy::refuse_connection();
+		if ( null !== $refusal ) {
+			return self::refuse_call( $name, $refusal );
+		}
 
 		if ( ! isset( self::$tools[ $name ] ) ) {
 			return new WP_Error( 'tool_not_found', "Unknown tool: {$name}" );
+		}
+
+		$refusal = IATO_MCP_Connection_Policy::refuse_tool( $name );
+		if ( null !== $refusal ) {
+			return self::refuse_call( $name, $refusal );
+		}
+		if ( ! is_array( $arguments ) ) {
+			return self::refusal( new WP_Error( 'invalid_arguments', 'arguments must be a JSON object. Nothing was run.' ) );
 		}
 
 		// IATO bridge tools return the IATO account's crawl data, which can
@@ -498,7 +525,7 @@ class IATO_MCP_Server {
 
 		// 1.16.0: a tool that cannot honour a dry run must not run when asked for one.
 		// A tool with no inputs declares its properties as an empty object.
-		if ( is_array( $arguments ) && ! empty( $arguments['dry_run'] ) && ! array_key_exists( 'dry_run', (array) ( self::$tools[ $name ]['definition']['inputSchema']['properties'] ?? [] ) ) ) {
+		if ( ! empty( $arguments['dry_run'] ) && ! array_key_exists( 'dry_run', (array) ( self::$tools[ $name ]['definition']['inputSchema']['properties'] ?? [] ) ) ) {
 			return [
 				'isError' => true,
 				'content' => [ [
@@ -517,6 +544,26 @@ class IATO_MCP_Server {
 			return IATO_MCP_Element_Cache_Guard::refusal();
 		}
 
+		// 1.23.0: what the call would touch, dry runs included, before anything is written,
+		// uploaded or purged.
+		$refusal = IATO_MCP_Connection_Policy::begin_call( $name, $arguments );
+		if ( null !== $refusal ) {
+			return self::refuse_call( $name, $refusal );
+		}
+		$returned = false;
+		try {
+			return self::run_handler( $name, $arguments, $returned );
+		} finally {
+			IATO_MCP_Connection_Policy::end_call( $returned );
+		}
+	}
+
+	/**
+	 * Run a tool every check has passed.
+	 *
+	 * @param bool $returned Set to true unless the handler threw.
+	 */
+	private static function run_handler( string $name, array $arguments, bool &$returned ): array|WP_Error {
 		$handler = self::$tools[ $name ]['handler'];
 		// 1.15.0: what this call writes is purged from page caches below, whatever
 		// the outcome: an error result can follow a write that already happened.
@@ -526,14 +573,19 @@ class IATO_MCP_Server {
 		// PHP fatal, which WordPress answers with a non-JSON-RPC HTTP 500 and no
 		// call-log entry.
 		try {
-			$result = call_user_func( $handler, $arguments );
+			$result   = call_user_func( $handler, $arguments );
+			$returned = true;
 		} catch ( \Throwable $e ) {
 			IATO_MCP_Cache::flush();
-			return self::tool_exception_result( (string) $name, $e );
+			return self::tool_exception_result( $name, $e );
 		}
 
 		if ( is_wp_error( $result ) ) {
 			IATO_MCP_Cache::flush();
+			// 1.23.0: a post the handler reached that this connection may not.
+			if ( IATO_MCP_Connection_Policy::is_refusal( $result ) ) {
+				return self::refuse_call( $name, $result );
+			}
 			$err_msg = $result->get_error_message();
 			// MCP spec requires text to be a string — IATO API errors can leak objects.
 			if ( ! is_string( $err_msg ) ) {
@@ -548,7 +600,13 @@ class IATO_MCP_Server {
 			];
 		}
 
-		return is_array( $result ) ? IATO_MCP_Cache::finish( (string) $name, $arguments, $result ) : $result;
+		return is_array( $result ) ? IATO_MCP_Cache::finish( $name, $arguments, $result ) : $result;
+	}
+
+	/** A call this connection may not make: kept in the refusal log, and answered as JSON. */
+	private static function refuse_call( string $name, WP_Error $refusal ): array {
+		IATO_MCP_Connection_Policy::log( $name, $refusal );
+		return self::refusal( $refusal );
 	}
 
 	// ── Helpers ────────────────────────────────────────────────────────────────

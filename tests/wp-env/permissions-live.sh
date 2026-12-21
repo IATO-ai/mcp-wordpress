@@ -72,4 +72,5 @@ export MI_DRAFT=$(W wp menu item add-post "$SP_MENU" "$ADMIN_DRAFT" --porcelain)
 export MI_PRIVATE=$(W wp menu item add-post "$SP_MENU" "$ADMIN_PRIVATE" --porcelain)
 export EP_TEMPLATE_TYPE=$(W wp post meta get "$ELEMENTOR_PAGE" _elementor_template_type || echo wp-page)
 echo "fixtures: page=$ADMIN_PAGE contrib=$CONTRIB_DRAFT,$CONTRIB_DRAFT2 author=$AUTHOR_DRAFT attachment=$ATTACHMENT elementor=$ELEMENTOR_PAGE"
+W wp eval-file wp-content/plugins/mcp-wordpress/tests/wp-env/allow-connections.php >/dev/null # 1.23.0: a new credential needs permissions.
 python3 -I tests/wp-env/permissions-live.py

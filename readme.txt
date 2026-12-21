@@ -2,9 +2,9 @@
 Contributors: iatoai
 Tags: mcp, ai, claude, elementor, seo
 Requires at least: 6.2
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.22.0
+Stable tag: 1.23.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -77,6 +77,7 @@ The plugin has 65 WordPress tools. 58 are on when you install it. The 7 page ass
 * `dry_run` shows what a change would do without saving it.
 * Content written through MCP is filtered whatever the user's role, and each response says what was removed (`sanitized_report`).
 * Page caches are purged after each change. The response names any cache the plugin cannot reach, such as Cloudflare.
+* Each AI connection has its own permissions. An administrator can limit one to reading, to drafts, or to publishing posts it cannot change afterwards, and can pause it. The plugin checks this on every call, whatever the AI client or a prompt says.
 * Each OAuth connection gets its own expiring token, acts as the administrator who approved it, and can be revoked on its own.
 
 **With an [IATO account](https://iato.ai): 12 more tools, for administrators**
@@ -138,8 +139,8 @@ The plugin also runs an OAuth 2.1 authorization server on your WordPress site, s
 1. Install the plugin from Plugins > Add New, or upload it to `/wp-content/plugins/iato-mcp/`.
 2. Activate it.
 3. Open the setup wizard, from the notice that appears or from the link under Settings > IATO MCP. It shows your MCP server URL.
-4. In Claude (claude.ai or Claude Desktop), add a custom connector, paste the MCP server URL and click Connect. Claude sends you to your WordPress site: log in as an administrator and approve the connection.
-5. For a client that uses a config file instead, create an Application Password under Users > Profile and use the config the wizard gives you.
+4. In Claude (claude.ai or Claude Desktop), add a custom connector, paste the MCP server URL and click Connect. Claude sends you to your WordPress site: log in as an administrator, choose what the connection may do, and approve it. It starts as Drafts only.
+5. For a client that uses a config file instead, create an Application Password under Users > Profile, use the config the wizard gives you, and choose the password's permissions under Settings > IATO MCP > Connections. It is refused until you do.
 6. Optional: under Settings > IATO MCP, enter an IATO API key for the IATO tools. Use a separate IATO API key for each client site: a key gives access to every crawl in its IATO account, so a key shared between sites lets one site's administrators see the others' crawl data.
 
 For detailed setup instructions, see the [IATO MCP documentation](https://iato.ai/wordpress-mcp-docs).
@@ -171,9 +172,11 @@ Any MCP client that can connect to a remote server over Streamable HTTP. In Clau
 
 There are three ways to connect, all to the same endpoint, `/wp-json/iato-mcp/v1/message`:
 
-* **OAuth 2.1 (recommended).** Claude's "Add custom connector" flow uses it. An administrator approves the connection on your site. Each connection gets its own expiring token, acts as the administrator who approved it, and can be revoked on its own under Settings > IATO MCP > Connected OAuth clients.
-* **Application Password.** For clients that use a config file or plain HTTP. Requests act as the WordPress user the password belongs to, who needs at least the `edit_posts` capability, and each tool checks that user's permissions. Revoke the password under Users > Profile.
+* **OAuth 2.1 (recommended).** Claude's "Add custom connector" flow uses it. An administrator approves the connection on your site. Each connection gets its own expiring token, acts as the administrator who approved it, and can be revoked on its own under Settings > IATO MCP > Connections. It ends after 180 days, and the Connections tab warns you two weeks before.
+* **Application Password.** For clients that use a config file or plain HTTP. Requests act as the WordPress user the password belongs to, who needs at least the `edit_posts` capability, and each tool checks that user's permissions. A new password has no access until an administrator chooses its permissions under Settings > IATO MCP > Connections. Revoke the password under Users > Profile.
 * **Site API key (Bearer token).** The plugin generates it on activation and shows it under Settings > IATO MCP. The IATO platform's integrations use it, and so can HTTP clients you configure yourself. Requests act as the administrator assigned as the key's owner. Regenerate the key to cut off everything that uses it.
+
+Basic authentication supplied by another plugin is not accepted, because it gives the plugin no connection to attach permissions to.
 
 = Is my content sent to IATO or Anthropic? =
 
@@ -211,6 +214,29 @@ Content written through MCP is filtered, whatever the role of the user behind th
 
 Yes. Under Settings > IATO MCP, in the Tools section, turn individual tools on or off. The seven page asset tools (page CSS, fonts, scripts and preview links) start switched off. AI clients read the tool list when they connect, so reconnect the client after a change.
 
+That applies to every connection. To give one connection fewer tools than the others, use the Connections tab.
+
+= Can I limit what one AI connection can do? =
+
+Yes. Settings > IATO MCP > Connections lists every OAuth connection, every Application Password and the site API key. Each one has a preset, and you can adjust its tool list:
+
+* **Full access.** Every tool that is on for the site, as far as its WordPress user allows. Connections from before version 1.23.0 have this.
+* **Read only.** Read tools. It changes nothing.
+* **Drafts only.** Creates posts as drafts, edits its own drafts and uploads images. A new OAuth connection starts with this.
+* **Publish and lock.** The same, plus publishing its own posts, one a day unless you change the limit. Once a post is live the connection cannot change it, even if someone turns it back into a draft.
+
+Under the last two, a connection can write only to posts and images it created itself, and can read only those and published content. A change applies from the next call. Pause stops a connection without losing its permissions, and the tab shows its recent refusals.
+
+This limits the damage a scheduled agent can do when a page it reads tricks it. It does not check whether what the agent writes is true.
+
+= How should I connect a scheduled agent? =
+
+Give Claude one connector to the site, a restricted one. In Claude, add a custom connector at the plain address, such as `https://example.com/wp-json/iato-mcp/v1/message`, choose Drafts only or Publish and lock when you approve it, and give your scheduled tasks that connector. For your own full access, use a client that can send a fixed Authorization header, such as Claude Code or Cursor, with an Application Password, or work in wp-admin. That avoids two connectors to one site in Claude.
+
+An agent that runs on a client that sends a fixed header can use an Application Password too. Make it for a WordPress user of its own and choose a restricted preset for it.
+
+If a client must connect to one site twice and refuses the same address, add a name to the address, such as `/wp-json/iato-mcp/v1/message/agent`. The name gives no access by itself, and an OAuth connection works only at the address it was approved for. Some clients may not complete sign-in at a second address. If that happens, use the recommended setup above.
+
 = Can AI clients upload arbitrary files to my media library? =
 
 Only images, and only when the calling user has the `upload_files` capability. The `create_media` tool enforces an image-only MIME allowlist (JPEG, PNG, GIF, WebP, AVIF) verified against actual file bytes. The claimed mime_type is never trusted. SVG uploads are not supported in this release. Files exceeding the size cap (default 10MB) or the dimension cap (default 8000×8000) are rejected, as are filenames containing `.php`, `.phtml`, or `.htaccess`. URL-source ingestion is disabled by default; admins who enable it must also configure a host allowlist, and private/loopback/cloud-metadata IPs are rejected even for allowlisted hosts. Each upload counts against a per-user rate limit (default 20/min) and emits a `change_receipt`: rolling back fully deletes the attachment file. All four limits are configurable from Settings > IATO MCP.
@@ -227,6 +253,21 @@ Images over about 3 KB are sent in pieces with `media_upload_start`, `media_uplo
 6. Page assets: page CSS and fonts, live preview links and page scripts, with buttons to remove or revoke them
 
 == Changelog ==
+
+= 1.23.0 =
+* New: Each AI connection has its own permissions, under Settings > IATO MCP > Connections: every OAuth connection, every Application Password and the site API key. Choose Full access, Read only, Drafts only, or Publish and lock, then adjust the tool list. The plugin checks them on every call, dry runs included, and the AI client sees only the tools it can use. Permissions only take access away: the site's tool switches and the WordPress user's role apply as before.
+* New: Drafts only and Publish and lock write only to posts and images the connection created itself. They cannot edit pages, choose an author, schedule, roll back changes, or touch menus, settings, redirects, CSS or templates. They read published content and their own drafts, not other people's drafts or private posts.
+* New: Publish and lock can publish its own posts up to a daily limit, one unless you change it. From then on the connection cannot change the post, its SEO data, its categories or its images, even if a person turns it back into a draft.
+* New: Pause stops a connection on its next call and keeps its permissions. The tab shows when each connection was last used, when an OAuth connection ends (180 days after approval, with a warning two weeks before) and its recent refusals. Refusals are kept for 90 days, without what the call tried to write.
+* New: The OAuth approval screen asks what the connection may do. It starts on Drafts only, also when a client is approved again.
+* New: For a client that must connect to one site twice, the MCP address can take a name, such as `/wp-json/iato-mcp/v1/message/agent`. An OAuth token works only at the address it was approved for. Some clients may not complete sign-in at a second address. If that happens, use the recommended setup in the FAQ.
+* New: Settings > IATO MCP > Diagnostics logs each step of an AI client signing in: its first request, registration, the login, the approval screen and the token exchange, with the address and the reason for any refusal. When Claude says it couldn't register with the sign-in service, the last row shows how far it got. Requests that have not signed in are logged once a minute per address.
+* Changed: Sign-in and discovery answers tell LiteSpeed Cache and other page caches not to store them. After updating, purge any CDN or host cache in front of the site.
+* Changed: Connections that exist when you update keep Full access and work as before, with the one exception below.
+* Changed, may need action: Basic authentication supplied by another plugin is refused (`connection_policy_invalid`). Use a WordPress Application Password or OAuth instead.
+* Changed, may need action: An Application Password created after the update is refused until an administrator chooses its permissions on the Connections tab.
+* Changed: An Application Password with any preset but Full access works with this plugin only. WordPress's REST API and XML-RPC refuse it.
+* Changed: Tool arguments that are not an object are refused with `invalid_arguments`.
 
 = 1.22.0 =
 * New: `update_post_content_patch` edits part of a post's content: `replace` a passage, `insert_before` or `insert_after` one, or `append`. The operations apply in order, all or nothing. Each `find` or `anchor` must match exactly once in the content as `get_post` returns it; no match or several matches refuse the whole patch, with the count and where the matches are. The response holds the content's hash and size before and after and each changed span with about 80 characters of context, never the content itself, so a one-sentence edit to a long post no longer sends the article back and forth. It supports `dry_run`, `if_revision` and `idempotency_key`, and its change receipt keeps the full content for `rollback`. Content is sanitised as `update_post` sanitises it. If the post already holds markup that sanitising removes, such as an iframe added in wp-admin, the patch is refused and lists it, unless `allow_markup_removal` is true, because any write would remove it. Posts built with Elementor (use the Elementor tools) or Beaver Builder are refused. Divi and WPBakery text can be patched; their layout is still edited in WP admin.
@@ -350,6 +391,9 @@ Images over about 3 KB are sent in pieces with `media_upload_start`, `media_uplo
 The changes in 1.15.1 and earlier are in [changelog.txt](https://plugins.trac.wordpress.org/browser/iato-mcp/trunk/changelog.txt).
 
 == Upgrade Notice ==
+
+= 1.23.0 =
+Adds permissions per AI connection. Existing connections keep working, except Basic auth supplied by another plugin: switch those to an Application Password or OAuth. New Application Passwords need a preset under Settings > IATO MCP > Connections before they work.
 
 = 1.22.0 =
 Adds update_post_content_patch, which changes part of a post's content and returns only hashes, sizes and the changed spans, and return: "minimal" for update_post. Reconnect the AI client to see the new tool.

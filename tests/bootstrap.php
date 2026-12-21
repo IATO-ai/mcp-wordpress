@@ -174,12 +174,18 @@ require_once IATO_MCP_DIR . 'includes/class-elementor-adapter.php';
 require_once IATO_MCP_DIR . 'includes/class-elementor-atomic-engine.php';
 require_once IATO_MCP_DIR . 'includes/class-elementor-atomic-writer.php';
 require_once IATO_MCP_DIR . 'includes/class-mcp-server.php';
+require_once IATO_MCP_DIR . 'includes/class-connection-store.php';
+require_once IATO_MCP_DIR . 'includes/class-connection-policy.php';
+require_once IATO_MCP_DIR . 'includes/class-connections.php';
+require_once IATO_MCP_DIR . 'includes/class-connections-admin.php';
+require_once __DIR__ . '/stubs-connections.php';
 require_once IATO_MCP_DIR . 'includes/class-abilities.php';
 require_once IATO_MCP_DIR . 'includes/class-auth.php';
 require_once IATO_MCP_DIR . 'includes/class-oauth-store.php';
 require_once __DIR__ . '/stubs-oauth.php';
 require_once IATO_MCP_DIR . 'includes/class-oauth.php';
 require_once IATO_MCP_DIR . 'includes/class-schema.php';
+IATO_Test_Connection_Store::reset(); // Full access: what every connection had before 1.23.0.
 
 /** Load a fixture file as the decoded element list (same shape decode_data() returns). */
 function iato_test_fixture( string $name ): array {

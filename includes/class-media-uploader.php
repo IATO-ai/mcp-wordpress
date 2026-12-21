@@ -64,7 +64,9 @@ class IATO_MCP_Media_Uploader {
 		$start = microtime( true );
 		$metadata = wp_generate_attachment_metadata( $attachment_id, $file );
 		wp_update_attachment_metadata( $attachment_id, $metadata );
-		if ( null !== $alt_text && '' !== $alt_text ) {
+		// ingest() stored it at once. By now it may have been corrected, so only a missing one
+		// is written (1.23.0).
+		if ( null !== $alt_text && '' !== $alt_text && '' === (string) get_post_meta( $attachment_id, '_wp_attachment_image_alt', true ) ) {
 			update_post_meta( $attachment_id, '_wp_attachment_image_alt', wp_slash( sanitize_text_field( $alt_text ) ) );
 		}
 		$sizes_count = isset( $metadata['sizes'] ) && is_array( $metadata['sizes'] ) ? count( $metadata['sizes'] ) : 0;
@@ -308,6 +310,13 @@ class IATO_MCP_Media_Uploader {
 
 		// 7. Attachment record.
 		$attach_to_post = isset( $args['attach_to_post'] ) ? absint( $args['attach_to_post'] ) : 0;
+		// 1.23.0: the post may have gone live while the file was received and checked.
+		$refusal = IATO_MCP_Connection_Policy::recheck_new_image( $attach_to_post );
+		if ( null !== $refusal ) {
+			$log( 'rejected_attach', [ 'code' => $refusal->get_error_code() ] );
+			@unlink( $sideloaded['file'] );
+			return $refusal;
+		}
 		$title          = isset( $args['title'] ) && '' !== $args['title']
 			? sanitize_text_field( (string) $args['title'] )
 			: pathinfo( $filename, PATHINFO_FILENAME );

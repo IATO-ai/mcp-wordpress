@@ -19,12 +19,14 @@ final class OAuthFlowTest extends TestCase {
 	private const VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
 
 	private IATO_Test_OAuth_Store $store;
+	private IATO_Test_Connection_Store $connections;
 
 	protected function setUp(): void {
 		IATO_Test_Abilities_State::reset();
 		IATO_Test_Auth_State::reset();
 		IATO_Test_OAuth_State::reset();
-		$this->store = IATO_Test_OAuth_Store::install();
+		$this->store       = IATO_Test_OAuth_Store::install();
+		$this->connections = IATO_Test_Connection_Store::install();
 		if ( class_exists( 'IATO_Test_Roles' ) ) {
 			IATO_Test_Roles::$users = []; // role-model users from other test files would shadow the caps below
 		}
@@ -38,6 +40,7 @@ final class OAuthFlowTest extends TestCase {
 
 	protected function tearDown(): void {
 		IATO_MCP_OAuth_Store::set_instance( null );
+		IATO_Test_Connection_Store::reset();
 	}
 
 	// ── helpers ───────────────────────────────────────────────────────────
@@ -308,21 +311,21 @@ final class OAuthFlowTest extends TestCase {
 
 	public function test_resource_normalisation_and_https_upgrade(): void {
 		$ok = fn( ?string $r ) => IATO_MCP_OAuth::resource_check( $r );
-		$this->assertSame( [ 'ok' => true, 'upgraded' => false ], $ok( null ), 'absent is allowed' );
-		$this->assertSame( [ 'ok' => true, 'upgraded' => false ], $ok( '' ) );
-		$this->assertSame( [ 'ok' => true, 'upgraded' => false ], $ok( self::RES ) );
-		$this->assertSame( [ 'ok' => true, 'upgraded' => false ], $ok( self::RES . '/' ), 'trailing slash' );
-		$this->assertSame( [ 'ok' => true, 'upgraded' => false ], $ok( 'HTTP://LOCALHOST:8888/wp-json/iato-mcp/v1/message' ), 'case of scheme/host' );
-		$this->assertSame( [ 'ok' => true, 'upgraded' => true ], $ok( 'https://localhost:8888/wp-json/iato-mcp/v1/message' ), 'https accepted for an http canonical URL' );
-		$this->assertSame( [ 'ok' => false, 'upgraded' => false ], $ok( 'http://localhost:8888/wp-json/' ), 'different path' );
-		$this->assertSame( [ 'ok' => false, 'upgraded' => false ], $ok( 'http://other.example:8888/wp-json/iato-mcp/v1/message' ) );
-		$this->assertSame( [ 'ok' => false, 'upgraded' => false ], $ok( self::RES . '#frag' ) );
-		$this->assertSame( [ 'ok' => false, 'upgraded' => false ], $ok( 'localhost:8888/wp-json/iato-mcp/v1/message' ), 'no scheme' );
+		$this->assertSame( [ 'ok' => true, 'upgraded' => false, 'label' => '' ], $ok( null ), 'absent is allowed' );
+		$this->assertSame( [ 'ok' => true, 'upgraded' => false, 'label' => '' ], $ok( '' ) );
+		$this->assertSame( [ 'ok' => true, 'upgraded' => false, 'label' => '' ], $ok( self::RES ) );
+		$this->assertSame( [ 'ok' => true, 'upgraded' => false, 'label' => '' ], $ok( self::RES . '/' ), 'trailing slash' );
+		$this->assertSame( [ 'ok' => true, 'upgraded' => false, 'label' => '' ], $ok( 'HTTP://LOCALHOST:8888/wp-json/iato-mcp/v1/message' ), 'case of scheme/host' );
+		$this->assertSame( [ 'ok' => true, 'upgraded' => true, 'label' => '' ], $ok( 'https://localhost:8888/wp-json/iato-mcp/v1/message' ), 'https accepted for an http canonical URL' );
+		$this->assertSame( [ 'ok' => false, 'upgraded' => false, 'label' => '' ], $ok( 'http://localhost:8888/wp-json/' ), 'different path' );
+		$this->assertSame( [ 'ok' => false, 'upgraded' => false, 'label' => '' ], $ok( 'http://other.example:8888/wp-json/iato-mcp/v1/message' ) );
+		$this->assertSame( [ 'ok' => false, 'upgraded' => false, 'label' => '' ], $ok( self::RES . '#frag' ) );
+		$this->assertSame( [ 'ok' => false, 'upgraded' => false, 'label' => '' ], $ok( 'localhost:8888/wp-json/iato-mcp/v1/message' ), 'no scheme' );
 
 		// Default ports, and never a downgrade.
 		IATO_Test_OAuth_State::$home_url = 'https://site.example';
-		$this->assertSame( [ 'ok' => true, 'upgraded' => false ], $ok( 'https://site.example:443/wp-json/iato-mcp/v1/message' ) );
-		$this->assertSame( [ 'ok' => false, 'upgraded' => false ], $ok( 'http://site.example/wp-json/iato-mcp/v1/message' ), 'http for an https canonical URL is refused' );
+		$this->assertSame( [ 'ok' => true, 'upgraded' => false, 'label' => '' ], $ok( 'https://site.example:443/wp-json/iato-mcp/v1/message' ) );
+		$this->assertSame( [ 'ok' => false, 'upgraded' => false, 'label' => '' ], $ok( 'http://site.example/wp-json/iato-mcp/v1/message' ), 'http for an https canonical URL is refused' );
 
 		// Plain permalinks keep the query string.
 		$this->assertSame( 'http://a.example/?rest_route=/iato-mcp/v1/message', IATO_MCP_OAuth::normalize_resource( 'http://A.example:80/?rest_route=/iato-mcp/v1/message' ) );
@@ -828,4 +831,222 @@ final class OAuthFlowTest extends TestCase {
 		$this->assertNull( $this->store->row_for( $g['access'] ) );
 		$this->assertNotNull( $this->store->row_for( $g['refresh'] ), 'the 30-day refresh token has not been expired for 30 days yet' );
 	}
+
+	// ── Addresses with a label, and permissions (1.23.0) ───────────────────
+
+	public static function routes(): array {
+		return [
+			[ '/iato-mcp/v1/message', '' ],
+			[ '/iato-mcp/v1/message/', '' ],
+			[ '/iato-mcp/v1/message/agent', 'agent' ],
+			[ '/iato-mcp/v1/message/Agent-2', 'agent-2' ], // WordPress matches routes in any case.
+			[ '.well-known/oauth-protected-resource/blog/wp-json/iato-mcp/v1/message/agent', 'agent' ],
+			[ '/iato-mcp/v1/message/' . str_repeat( 'a', 40 ), str_repeat( 'a', 40 ) ],
+			[ '/iato-mcp/v1/message/' . str_repeat( 'a', 41 ), null ],
+			[ '/iato-mcp/v1/message/-agent', null ],
+			[ '/iato-mcp/v1/message/agent-', null ],
+			[ '/iato-mcp/v1/message/a/b', null ],
+			[ '/iato-mcp/v1/message/a b', null ],
+			[ "/iato-mcp/v1/message/agent\n", null ],
+			[ '/iato-mcp/v1/messages', null ],
+			[ '/iato-mcp/v1/rollback', null ],
+			[ '/other/v1/message/agent', null ],
+			[ '', null ],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider( 'routes' )]
+	public function test_the_label_of_an_address( string $route, ?string $label ): void {
+		$this->assertSame( $label, IATO_MCP_OAuth::label_of_route( $route ) );
+	}
+
+	public function test_discovery_for_an_address_with_a_label(): void {
+		$this->assertSame( self::RES . '/agent', IATO_MCP_OAuth::resource_metadata( 'agent' )['resource'] );
+		$this->assertSame( IATO_MCP_OAuth::resource_metadata()['authorization_servers'], IATO_MCP_OAuth::resource_metadata( 'agent' )['authorization_servers'] );
+		$this->assertSame( 'http://localhost:8888/.well-known/oauth-protected-resource', IATO_MCP_OAuth::metadata_url(), 'the plain address is unchanged' );
+		$url = IATO_MCP_OAuth::metadata_url( 'agent' );
+		$this->assertSame( 'http://localhost:8888/.well-known/oauth-protected-resource/wp-json/iato-mcp/v1/message/agent', $url );
+		$this->assertSame( 'agent', IATO_MCP_OAuth::label_of_route( ltrim( (string) parse_url( $url, PHP_URL_PATH ), '/' ) ), 'and that document names the same address' );
+	}
+
+	public function test_the_resource_of_an_address_with_a_label(): void {
+		$ok = static fn( bool $upgraded, string $label ): array => [ 'ok' => true, 'upgraded' => $upgraded, 'label' => $label ];
+		$no = [ 'ok' => false, 'upgraded' => false, 'label' => '' ];
+		$this->assertSame( $ok( false, 'agent' ), IATO_MCP_OAuth::resource_check( self::RES . '/agent' ) );
+		$this->assertSame( $ok( false, 'agent' ), IATO_MCP_OAuth::resource_check( self::RES . '/agent/' ) );
+		$this->assertSame( $ok( true, 'agent' ), IATO_MCP_OAuth::resource_check( str_replace( 'http:', 'https:', self::RES ) . '/agent' ) );
+		foreach ( [ '/a/b', '/a%20b', '-agent', 's', '/agent?x=1', '/agent#x', '/../rollback' ] as $tail ) {
+			$this->assertSame( $no, IATO_MCP_OAuth::resource_check( self::RES . $tail ), $tail );
+		}
+		// Against what was granted.
+		$this->assertSame( $ok( false, 'agent' ), IATO_MCP_OAuth::resource_check( self::RES . '/agent', 'agent' ) );
+		$this->assertSame( $no, IATO_MCP_OAuth::resource_check( self::RES, 'agent' ) );
+		$this->assertSame( $no, IATO_MCP_OAuth::resource_check( self::RES . '/agent', '' ) );
+		$this->assertSame( $no, IATO_MCP_OAuth::resource_check( self::RES . '/other', 'agent' ) );
+		$this->assertSame( $ok( false, 'agent' ), IATO_MCP_OAuth::resource_check( null, 'agent' ), 'a client that does not repeat it' );
+	}
+
+	public function test_a_grant_keeps_the_label_it_was_approved_for(): void {
+		$client_id = $this->client();
+		$labelled  = [ 'resource' => self::RES . '/agent' ];
+		$q         = $this->approve( $client_id, $labelled );
+		$this->assertSame( 'invalid_target', $this->exchange( $q['code'], $client_id )['body']['error'], 'the plain address is another resource' );
+
+		$q = $this->approve( $client_id, $labelled );
+		$r = $this->exchange( $q['code'], $client_id, $labelled );
+		$this->assertSame( 200, $r['status'], json_encode( $r ) );
+		$this->assertSame( 'agent', $this->store->row_for( $r['body']['access_token'] )['grant_label'] );
+		$this->assertSame( 'invalid_target', $this->refresh( $r['body']['refresh_token'], $client_id, [ 'resource' => self::RES ] )['body']['error'] );
+
+		$plain = $this->grant();
+		$this->assertNull( $this->store->grants[ $plain['grant_id'] ]['label'] );
+	}
+
+	public function test_approving_gives_the_connection_its_preset(): void {
+		$client_id = $this->client();
+		$params    = IATO_MCP_OAuth::validate_authorize_request( $this->authorize_query( $client_id ) )['params'];
+		$preset    = fn(): string => json_decode( end( $this->connections->rows )['policy'], true )['preset'];
+
+		IATO_MCP_OAuth::approve( $params, 1, self::NOW );
+		$this->assertSame( 'drafts_only', $preset(), 'when the form says nothing' );
+		IATO_MCP_OAuth::approve( $params, 1, self::NOW, 'publish_and_lock' );
+		$this->assertSame( 'publish_and_lock', $preset() );
+		IATO_MCP_OAuth::approve( $params, 1, self::NOW, 'everything' );
+		$this->assertSame( 'drafts_only', $preset(), 'a preset that does not exist is not Full access' );
+		IATO_MCP_OAuth::approve( $params, 2, self::NOW, 'full' );
+		$this->assertSame( 'full', $preset() );
+
+		$grants = array_map( static fn( string $id ): string => 'oauth:' . $id, array_keys( $this->store->grants ) );
+		$this->assertSame( $grants, array_keys( $this->connections->rows ), 'one row for each grant, under its ID' );
+		$this->assertSame( [ 'oauth', 2, 2 ], [ end( $this->connections->rows )['kind'], end( $this->connections->rows )['user_id'], end( $this->connections->rows )['updated_by'] ] );
+		$this->assertSame( 'full', self::log_rows( 'grant' )[3]['request_args']['preset'] );
+	}
+
+	public function test_no_grant_without_its_permissions(): void {
+		$client_id                      = $this->client();
+		$params                         = IATO_MCP_OAuth::validate_authorize_request( $this->authorize_query( $client_id ) )['params'];
+		$this->connections->fail_writes = true;
+		$q                              = self::redirect_params( IATO_MCP_OAuth::approve( $params, 1, self::NOW, 'full' ) );
+		$this->assertSame( 'server_error', $q['error'] );
+		$this->assertArrayNotHasKey( 'code', $q );
+		$this->assertSame( [], $this->store->grants );
+		$this->assertSame( [], $this->store->tokens );
+	}
+
+	public function test_refreshing_keeps_the_policy_and_approving_again_starts_over(): void {
+		$g   = $this->grant();
+		$key = 'oauth:' . $g['grant_id'];
+		$this->connections->update_policy( $key, IATO_MCP_Connection_Policy::encode( IATO_MCP_Connection_Policy::make( 'read_only' ) ), 1, '2027-01-15 09:00:00' );
+		$r = $this->refresh( $g['refresh'], $g['client_id'], [], self::NOW + 3600 );
+		$this->assertSame( $g['grant_id'], $this->store->row_for( $r['body']['access_token'] )['grant_id'], 'the same connection, so the same policy' );
+		$this->assertSame( 'read_only', IATO_MCP_OAuth::earlier_preset( $g['client_id'], '' ), 'the approval screen names it' );
+		$this->assertSame( '', IATO_MCP_OAuth::earlier_preset( $g['client_id'], 'agent' ), 'not for another address' );
+		$this->assertSame( '', IATO_MCP_OAuth::earlier_preset( 'someone-else', '' ) );
+
+		IATO_MCP_OAuth::revoke_grant_by_admin( $g['grant_id'], 1, self::NOW + 3700 );
+		$q   = $this->approve( $g['client_id'], [], 1, self::NOW + 3800 );
+		$r   = $this->exchange( $q['code'], $g['client_id'], [], self::NOW + 3800 );
+		$new = $this->store->row_for( $r['body']['access_token'] )['grant_id'];
+		$this->assertNotSame( $g['grant_id'], $new );
+		$this->assertSame( 'drafts_only', json_decode( $this->connections->rows[ 'oauth:' . $new ]['policy'], true )['preset'] );
+	}
+
+	public function test_the_consent_nonce_is_for_one_address(): void {
+		$params = [ 'client_id' => 'c', 'redirect_uri' => self::CB, 'code_challenge' => 'x' ];
+		$this->assertNotSame( IATO_MCP_OAuth::consent_nonce_action( $params + [ 'label' => 'agent' ] ), IATO_MCP_OAuth::consent_nonce_action( $params + [ 'label' => '' ] ) );
+	}
+
+	public function test_when_a_grant_ends(): void {
+		$this->assertSame( self::NOW + 180 * 86400, IATO_MCP_OAuth::grant_end( IATO_MCP_OAuth::ts( self::NOW ) ) );
+		IATO_Test_Abilities_State::$filters = [];
+		add_filter( 'iato_mcp_oauth_grant_lifetime', static fn(): int => 0 );
+		$this->assertSame( 0, IATO_MCP_OAuth::grant_end( IATO_MCP_OAuth::ts( self::NOW ) ), 'no limit' );
+		IATO_Test_Abilities_State::reset();
+	}
+
+	// ── 1.23.0: what the sign-in steps log ───────────────────────────────
+
+	public function test_registration_says_what_to_log(): void {
+		$ok = $this->register( [ self::CB, 'https://claude.ai/other' ] );
+		$this->assertSame( [ 'status' => 'success', 'args' => [ 'client_id' => $ok['body']['client_id'], 'client_name' => 'Claude', 'redirect_hosts' => 'claude.ai' ] ], $ok['log'] );
+
+		$bad = $this->register( [ 'http://evil.example/cb' ] );
+		$this->assertSame( [ 'error', 'invalid_redirect_uri', [ 'client_name' => 'Claude' ] ], [ $bad['log']['status'], $bad['log']['error_code'], $bad['log']['args'] ] );
+
+		for ( $i = 0; $i < 10; $i++ ) {
+			$this->register( [ self::CB ], 'c', '10.5.5.5', self::NOW + $i );
+		}
+		$limited = $this->register( [ self::CB ], 'c', '10.5.5.5', self::NOW + 10 );
+		$this->assertSame( 429, $limited['status'] );
+		$this->assertSame( [ 'error', 'rate_limited', 'c', 'ip', 590 ], [ $limited['log']['status'], $limited['log']['error_code'], $limited['log']['args']['client_name'], $limited['log']['args']['limit'], $limited['log']['args']['retry_after'] ] );
+		$this->assertStringContainsString( 'from this address', $limited['log']['message'] );
+		$this->assertSame( 'invalid_request', $limited['body']['error'], 'the client is told what it was told before' );
+
+		add_filter( 'iato_mcp_oauth_registration_limits', fn( array $l ) => [ 'ip' => [ 0, 0 ], 'site' => [ 1, 60 ] ] );
+		$site = $this->register( [ self::CB ], 'c', '10.6.6.6', self::NOW + 20 );
+		$this->assertSame( [ 429, 'site' ], [ $site['status'], $site['log']['args']['limit'] ] );
+		$this->assertStringContainsString( 'all addresses together', $site['log']['message'] );
+	}
+
+	public function test_the_token_endpoint_says_what_to_log(): void {
+		$client_id = $this->client();
+		$labelled  = [ 'resource' => self::RES . '/agent' ];
+		$q         = $this->approve( $client_id, $labelled );
+		$r         = $this->exchange( $q['code'], $client_id, $labelled );
+		$grant     = $this->store->row_for( $r['body']['access_token'] )['grant_id'];
+		$this->assertSame(
+			[ 'status' => 'success', 'args' => [ 'grant_type' => 'authorization_code', 'client_id' => $client_id, 'grant_id' => $grant, 'address' => '/message/agent' ], 'user_id' => 1 ],
+			$r['log'],
+			'connecting is logged once, with the address it is for'
+		);
+
+		$refreshed = $this->refresh( $r['body']['refresh_token'], $client_id, $labelled );
+		$this->assertSame( 200, $refreshed['status'] );
+		$this->assertArrayNotHasKey( 'log', $refreshed, 'a routine refresh is not logged' );
+
+		$elsewhere = $this->approve( $client_id, $labelled );
+		$target    = $this->exchange( $elsewhere['code'], $client_id );
+		$this->assertSame( [ 'invalid_target', '/message/agent' ], [ $target['log']['error_code'], $target['log']['args']['address'] ], 'a code used for the plain address names the address it was approved for' );
+
+		$replay = $this->exchange( $q['code'], $client_id, $labelled );
+		$this->assertSame( [ 'error', 'invalid_grant', $grant, 1 ], [ $replay['log']['status'], $replay['log']['error_code'], $replay['log']['args']['grant_id'], $replay['log']['user_id'] ] );
+		$this->assertSame( 'authorization code already used', $replay['log']['message'] );
+
+		$unknown = $this->exchange( 'not-a-code', $client_id );
+		$this->assertSame( [ 'grant_type' => 'authorization_code', 'client_id' => $client_id ], $unknown['log']['args'], 'no grant to name' );
+		$this->assertSame( 0, $unknown['log']['user_id'] );
+
+		$stale = $this->refresh( IATO_MCP_Auth::OAUTH_REFRESH_PREFIX . 'nope', $client_id );
+		$this->assertSame( [ 'error', 'invalid_grant', 'refresh_token' ], [ $stale['log']['status'], $stale['log']['error_code'], $stale['log']['args']['grant_type'] ] );
+		$this->assertSame( 'unsupported_grant_type', IATO_MCP_OAuth::token_response( [ 'grant_type' => 'password' ], self::NOW )['log']['error_code'] );
+
+		$secrets = [ $q['code'], $elsewhere['code'], self::VERIFIER, $r['body']['access_token'], $r['body']['refresh_token'], $refreshed['body']['access_token'], $refreshed['body']['refresh_token'] ];
+		foreach ( [ $r, $target, $replay, $unknown, $stale ] as $res ) {
+			$logged = (string) json_encode( $res['log'] );
+			foreach ( $secrets as $secret ) {
+				$this->assertStringNotContainsString( $secret, $logged );
+			}
+		}
+	}
+
+	public function test_approving_names_the_address_in_the_log(): void {
+		$client_id = $this->client();
+		$this->approve( $client_id, [ 'resource' => self::RES . '/agent' ] );
+		$this->approve( $client_id );
+		$this->assertSame( [ '/message/agent', '/message' ], array_map( static fn( array $r ): string => $r['request_args']['address'], self::log_rows( 'grant' ) ) );
+		$this->assertSame( [ 'oauth', $client_id ], [ self::log_rows( 'grant' )[0]['credential_kind'], self::log_rows( 'grant' )[0]['client_id'] ], 'Diagnostics can name the client' );
+	}
+
+	public function test_an_authorization_request_is_logged_by_its_address_without_its_secrets(): void {
+		$args = new ReflectionMethod( IATO_MCP_OAuth::class, 'authorize_log_args' );
+		$this->assertSame( [ 'client_id' => 'c1', 'address' => '/message/agent' ], $args->invoke( null, [ 'client_id' => 'c1', 'resource' => self::RES . '/agent', 'state' => 'st-secret', 'code_challenge' => 'ch-secret' ] ) );
+		$this->assertSame( [ 'client_id' => 'c1', 'address' => '/message' ], $args->invoke( null, [ 'client_id' => 'c1' ] ), 'no resource is the plain address' );
+		$this->assertSame(
+			[ 'client_id' => 'c1', 'address' => 'https://other.example/wp-json/iato-mcp/v1/message/agent' ],
+			$args->invoke( null, [ 'client_id' => 'c1', 'resource' => 'https://other.example/wp-json/iato-mcp/v1/message/agent' ] ),
+			'a resource on another host is shown as sent, so the mistake is visible'
+		);
+		$this->assertSame( [ 'client_id' => '', 'address' => '/message' ], $args->invoke( null, 'not an array' ) );
+	}
 }
+

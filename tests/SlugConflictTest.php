@@ -49,6 +49,21 @@ final class SlugConflictTest extends TestCase {
 		$this->assertStringContainsString( 'under the same parent', $e->get_error_message() );
 	}
 
+	/** 1.23.0: a connection that may not know of the post is not told its ID. */
+	public function test_a_holder_the_connection_may_not_read_is_not_named(): void {
+		IATO_Test_Slugs::$would_use                = [ 'about' => 'about-2' ];
+		IATO_Test_Slugs::$posts[60]->post_status   = 'draft';
+		IATO_Test_Slugs::$posts[60]->post_password = '';
+		$store                                     = IATO_Test_Connection_Store::install( false );
+		$store->connect( 'oauth:a', 'oauth', 1, IATO_MCP_Connection_Policy::make( 'drafts_only' ) );
+		IATO_MCP_Connection_Policy::begin_call( 'get_posts', [] );
+		$e = IATO_MCP_URL_Move::slug_refusal( 'about', 62, 'page', 0 );
+		IATO_MCP_Connection_Policy::end_call( true );
+		$this->assertSame( 'slug_conflict', $e->get_error_code() );
+		$this->assertNull( $e->get_error_data()['conflict_post_id'] );
+		$this->assertStringNotContainsString( '60', $e->get_error_message() );
+	}
+
 	public function test_the_parent_it_will_have_is_the_one_asked_about(): void {
 		IATO_Test_Slugs::$would_use = [ 'team' => 'team-2' ];
 		$e                          = IATO_MCP_URL_Move::slug_refusal( 'team', 62, 'page', 70 );

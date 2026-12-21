@@ -34,6 +34,11 @@ final class AuthOAuthTokenTest extends TestCase {
 
 	protected function tearDown(): void {
 		IATO_MCP_OAuth_Store::set_instance( null );
+		IATO_Test_Connection_Store::reset();
+		// Or the next test file runs as this one's administrator.
+		IATO_Test_Auth_State::reset();
+		IATO_Test_Abilities_State::reset();
+		$this->reset_auth_statics();
 	}
 
 	private function reset_auth_statics(): void {
@@ -198,4 +203,72 @@ final class AuthOAuthTokenTest extends TestCase {
 		$this->assertTrue( IATO_MCP_Auth::authenticate( new WP_REST_Request( [ 'Authorization' => 'Basic ZWRpdG9yOnB3' ] ) ) );
 		$this->assertSame( [ 'kind' => 'application_password', 'user_id' => 5 ], IATO_MCP_Auth::credential() );
 	}
+
+	// ── 1.23.0 ────────────────────────────────────────────────────────────
+
+	public function test_a_token_works_only_at_the_address_it_was_approved_for(): void {
+		$plain = $this->issue();
+		$agent = $this->issue( 1, 3600, 'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2' );
+		$this->store->grants['b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2']['label'] = 'agent';
+		$at = static fn( string $token, string $route ): WP_REST_Request => new WP_REST_Request( [ 'Authorization' => 'Bearer ' . $token ], $route );
+
+		foreach ( [ [ $plain, '/iato-mcp/v1/message', true ], [ $agent, '/iato-mcp/v1/message/agent', true ], [ $agent, '/iato-mcp/v1/message/Agent', true ], [ $plain, '/iato-mcp/v1/message/agent', false ], [ $agent, '/iato-mcp/v1/message', false ], [ $agent, '/iato-mcp/v1/message/other', false ], [ $plain, "/iato-mcp/v1/message/agent\n", false ], [ $agent, "/iato-mcp/v1/message/agent\n", false ], [ $plain, '/iato-mcp/v1/message/not_a_label', false ], [ $plain, '/iato-mcp/v1/rollback', true ], [ $agent, '/iato-mcp/v1/rollback', true ] ] as [ $token, $route, $works ] ) {
+			$this->reset_auth_statics();
+			IATO_Test_Auth_State::$set_current_user_calls = [];
+			$answer                                       = IATO_MCP_Auth::authenticate( $at( $token, $route ) );
+			if ( $works ) {
+				$this->assertTrue( $answer, $route );
+				continue;
+			}
+			$this->assertSame( 401, $answer->get_error_data()['status'], $route );
+			$this->assertTrue( IATO_MCP_Auth::token_was_refused(), 'the client is told to authorize again' );
+			$this->assertSame( [], IATO_Test_Auth_State::$set_current_user_calls );
+		}
+		$this->assertNull( $this->store->grants['b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2']['revoked_at'], 'a mix-up does not end the connection' );
+	}
+
+	public function test_each_credential_says_which_connection_it_is(): void {
+		IATO_MCP_Connections::set_current( null );
+		$this->assertTrue( IATO_MCP_Auth::authenticate( self::bearer( $this->issue() ) ) );
+		$this->assertSame( 'oauth:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1', IATO_MCP_Connections::current_key() );
+
+		$this->reset_auth_statics();
+		IATO_MCP_Connections::set_current( null );
+		IATO_Test_Abilities_State::$options['iato_mcp_key_owner'] = 1;
+		$this->assertTrue( IATO_MCP_Auth::authenticate( self::bearer( self::KEY ) ) );
+		$this->assertSame( [ 'site_key', 1 ], [ IATO_MCP_Connections::current_key(), IATO_MCP_Connections::current()['user_id'] ] );
+
+		$this->reset_auth_statics();
+		IATO_MCP_Connections::set_current( null );
+		$this->assertInstanceOf( WP_Error::class, IATO_MCP_Auth::authenticate( self::bearer( 'nonsense' ) ) );
+		$this->assertNull( IATO_MCP_Connections::current(), 'a refused credential is nobody' );
+	}
+
+	public function test_a_mixed_up_token_and_a_first_request_are_logged(): void {
+		$agent = $this->issue( 1, 3600, 'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2' );
+		$this->store->grants['b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2']['label'] = 'agent';
+		$this->assertInstanceOf( WP_Error::class, IATO_MCP_Auth::authenticate( new WP_REST_Request( [ 'Authorization' => 'Bearer ' . $agent ], '/iato-mcp/v1/message' ) ) );
+		$this->assertCount( 1, IATO_Test_Auth_State::$call_log );
+		$row = IATO_Test_Auth_State::$call_log[0];
+		$this->assertSame( [ 'auth', 'iato_mcp_token_wrong_address', 1 ], [ $row['rpc_method'], $row['error_code'], $row['auth_user_id'] ] );
+		$this->assertSame( [ 'client_id' => 'client-x', 'grant_id' => 'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2', 'address' => '/message', 'token_address' => '/message/agent' ], $row['request_args'] );
+		$this->assertStringNotContainsString( $agent, (string) json_encode( $row ) );
+
+		$this->reset_auth_statics();
+		IATO_Test_Auth_State::$call_log = [];
+		IATO_MCP_Auth::authenticate( new WP_REST_Request( [], '/iato-mcp/v1/message/agent' ) );
+		$this->assertSame( [ 'iato_mcp_no_credentials', [ 'address' => '/message/agent', 'authorization' => 'none' ], '' ], [ IATO_Test_Auth_State::$call_log[0]['error_code'], IATO_Test_Auth_State::$call_log[0]['request_args'], IATO_Test_Auth_State::$call_log[0]['credential_kind'] ] );
+
+		$this->reset_auth_statics();
+		IATO_Test_Auth_State::$call_log = [];
+		IATO_MCP_Auth::authenticate( new WP_REST_Request( [], '/iato-mcp/v1/message' ) );
+		$this->assertSame( [], IATO_Test_Auth_State::$call_log, 'a second one within the minute is not logged, so scanners cannot fill the log' );
+
+		$this->reset_auth_statics();
+		IATO_Test_Auth_State::$log_seen = [];
+		IATO_MCP_Auth::authenticate( new WP_REST_Request( [ 'Authorization' => 'Basic c2VjcmV0LXVzZXI6c2VjcmV0LXB3' ], '/iato-mcp/v1/message' ) );
+		$this->assertSame( [ 'address' => '/message', 'authorization' => 'basic' ], IATO_Test_Auth_State::$call_log[0]['request_args'], 'only the scheme of a refused credential' );
+		$this->assertStringNotContainsString( 'c2VjcmV0', (string) json_encode( IATO_Test_Auth_State::$call_log ) );
+	}
 }
+

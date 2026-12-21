@@ -46,6 +46,11 @@ IATO_MCP_Server::register_tool(
 
 		$items = [];
 		foreach ( $query->posts as $attachment ) {
+			// 1.23.0: a connection with post limits does not see images of other people's
+			// unpublished posts.
+			if ( ! IATO_MCP_Connection_Policy::may_list( (int) $attachment->ID ) ) {
+				continue;
+			}
 			$alt = sanitize_text_field( get_post_meta( $attachment->ID, '_wp_attachment_image_alt', true ) );
 
 			if ( $missing_alt && '' !== $alt ) {
