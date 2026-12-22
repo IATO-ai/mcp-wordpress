@@ -2,8 +2,8 @@
 /**
  * Plugin Name: IATO MCP
  * Plugin URI:  https://iato.ai/wordpress-mcp
- * Description: Connect Claude and other AI clients to your WordPress site to fix SEO and edit Elementor pages and menus, with a rollback for every change.
- * Version:     1.23.0
+ * Description: Design, write and optimize your WordPress site from Claude or ChatGPT. Free, no strings attached. Built for Elementor. Undo changes in one step.
+ * Version:     1.23.1
  * Author:      IATO
  * Author URI:  https://iato.ai
  * License:     GPL-2.0-or-later
@@ -17,7 +17,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'IATO_MCP_VERSION', '1.23.0' );
+define( 'IATO_MCP_VERSION', '1.23.1' );
 define( 'IATO_MCP_FILE', __FILE__ );
 define( 'IATO_MCP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'IATO_MCP_URL', plugin_dir_url( __FILE__ ) );

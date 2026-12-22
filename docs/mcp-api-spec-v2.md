@@ -721,7 +721,7 @@ Each connection (an OAuth authorization, an Application Password, the site key) 
 
 **Order of a call.** The credential is valid (401 otherwise); the policy can be read and the connection is not paused; the tool is on for the site (`Unknown tool`, a JSON-RPC error, as before); the tool is on the connection's list; then, under Drafts only and Publish and lock, for the target: the WordPress capability, ownership, post type, lock, arguments, and last the publish rules and the daily limit. All of it runs before the handler, and the same for `dry_run`.
 
-**Refusals** are `isError` results whose text is JSON: `{ error, message, reason, target_id? }`. The message tells the agent to stop and report. `POST /iato-mcp/v1/rollback` applies the same policy and answers 403 with the same codes.
+**Refusals** are `isError` results whose text is JSON: `{ error, message, reason, target_id?, preset? }`. The message tells the agent to stop and report. Since 1.23.1, when the connection's policy can be read, `preset` is its ID (`full`, `read_only`, `drafts_only`, `publish_and_lock`), and the message names the preset and where an administrator changes it (Settings > IATO MCP > Connections), except for `connection_paused`, whose message says where to resume it instead. `POST /iato-mcp/v1/rollback` applies the same policy and answers 403 with the same codes.
 
 | Code | `reason` |
 |---|---|

@@ -67,7 +67,7 @@ IATO MCP works with any MCP-enabled AI client: Claude Desktop, Cursor, VS Code w
 Give Claude one connector to each site: a restricted one, for your scheduled agents.
 
 1. In Claude, add a custom connector at the plain address, `https://yoursite.com/wp-json/iato-mcp/v1/message` ([Option B](#option-b-add-custom-connector-oauth)).
-2. On the approval screen, choose **Drafts only** or **Publish and lock** ([Connection Permissions](#connection-permissions)).
+2. On the approval screen, choose **Drafts only** or **Publish and lock** instead of **Full access**, which the screen starts on for Claude ([Connection Permissions](#connection-permissions)).
 3. Give your scheduled tasks that connector.
 
 For your own full access, use a client that can send a fixed `Authorization` header, such as Claude Code or Cursor, with an Application Password ([Option C](#option-c-application-password)), or work in wp-admin. That avoids two connectors to one site in Claude.
@@ -100,9 +100,9 @@ The config looks like this:
 2. Enter your site URL (e.g., `https://yoursite.com`).
 3. Claude Desktop discovers the MCP server automatically via OAuth metadata.
 4. Log in to your WordPress admin when prompted.
-5. On the authorization screen, choose what the connection may do (it starts on **Drafts only**), then approve it.
+5. On the authorization screen, choose what the connection may do, then approve it. For Claude and ChatGPT, the approval screen starts on **Full access**, so your AI can edit pages, menus and SEO right away. Choose **Drafts only** or **Read only** to limit it. Other apps start on **Drafts only** until you choose.
 
-This method uses OAuth 2.1 with PKCE — no manual key copying required. Each connection gets its own token (not the API key), acts as the administrator who approved it, and can be revoked on its own under **Settings → IATO MCP → Connections**. A connection stays valid for 180 days, then asks for approval again. Approving again makes a new connection: it starts as Drafts only, and it cannot edit the drafts of the earlier one.
+This method uses OAuth 2.1 with PKCE, so there is no key to copy. Each connection gets its own token (not the API key), acts as the administrator who approved it, and can be revoked on its own under **Settings → IATO MCP → Connections**. A connection stays valid for 180 days, then asks for approval again. Approving again makes a new connection. If the app's earlier connection at the same address was limited, the screen starts on that preset; otherwise it follows the rule above. The new connection cannot edit the drafts of the earlier one.
 
 ### Option C: Application Password
 
@@ -167,12 +167,14 @@ Click a connection to change it. Start with a preset, save, then adjust the tool
 
 | Preset | Can do | Cannot do |
 |---|---|---|
-| **Full access** | Everything that is on for the site, as far as the WordPress user allows | Nothing new is blocked |
+| **Full access** | Everything that is on for the site, as far as the WordPress user allows. It can change and publish live pages | Nothing new is blocked |
 | **Read only** | Use read tools | Any change |
 | **Drafts only** | Create posts as drafts, edit its own drafts, upload images | Publish, schedule, or edit anything else |
 | **Publish and lock** | The same, plus publish its own posts, up to a number per day | Change a post once it is live |
 
 A preset only takes access away. The tool switches under **Tools** and the WordPress user's own role still apply.
+
+**What a new OAuth connection starts on (1.23.1).** For Claude and ChatGPT, the approval screen starts on **Full access**, so your AI can edit pages, menus and SEO right away. Choose **Drafts only** or **Read only** to limit it. Other apps start on **Drafts only** until you choose. The screen decides by where the app sends you back after you approve it: exactly `https://claude.ai`, `https://claude.com` or `https://chatgpt.com`, with no subdomain or port. It never goes by the name the app gives itself, so an app that calls itself Claude and sends you elsewhere starts on **Drafts only**, and so does an app on your own computer. When an app connects again and its earlier connection at the same address was limited, the screen starts on that preset. If that connection's settings are damaged or cannot be read, the screen starts on **Drafts only** and says why. A connection's settings are deleted 90 days after it ended, and an app that connects after that is treated as new. Every screen that starts on **Full access** also says "Approve only if you started this connection yourself just now." A link to the approval screen can be sent to you by someone else, so approve only a connection you started from your AI client a moment ago. A developer can change the list of hosts with the `iato_mcp_oauth_full_access_hosts` filter. An approval that names no preset gets **Drafts only**.
 
 **Drafts only and Publish and lock**
 
@@ -195,7 +197,7 @@ A preset only takes access away. The tool switches under **Tools** and the WordP
 - Tools added in later versions start off for every connection except Full access.
 - Regenerating the site API key keeps its permissions.
 - An Application Password with any preset but Full access works with IATO MCP only. WordPress's own REST API and XML-RPC refuse it, because the limits could not be applied there.
-- Connections that existed when you updated to 1.23.0 have Full access. After a new install, the site API key has Full access and every Application Password needs a preset.
+- Connections that existed when you updated to 1.23.0 have Full access. After a new install, the site API key has Full access and every Application Password needs a preset. Updating to 1.23.1 changes no connection.
 
 This limits what a misled agent can do. It cannot tell whether a post is true, or what the agent does outside WordPress.
 
@@ -1049,7 +1051,7 @@ You'll see this error when using bridge or sync tools without an IATO API key. G
 
 ### A call is refused with a code that starts with `connection_`
 
-The connection has limits. The message says which one, and the **Connections** tab lists recent refusals.
+The connection has limits. The message says which one. When the preset is the reason, it also names the preset and says where to change it (**Settings → IATO MCP → Connections**), and a paused connection's message says where to resume it. The response's `preset` field holds the preset's ID, and the **Connections** tab lists recent refusals. The AI client is told to stop and report the refusal to you rather than look for another way to do the same thing.
 
 | Code | Meaning |
 |---|---|

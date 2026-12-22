@@ -69,8 +69,10 @@ final class McpServerConnectionTest extends TestCase {
 		$this->connect( 'read_only' );
 		[ $error, $body ] = self::call( 'update_post', [ 'id' => 10, 'title' => 'x' ] );
 		$this->assertTrue( $error );
-		$this->assertSame( [ 'connection_tool_not_allowed', 'not_on_list' ], [ $body['error'], $body['reason'] ] );
+		$this->assertSame( [ 'connection_tool_not_allowed', 'not_on_list', 'read_only' ], [ $body['error'], $body['reason'], $body['preset'] ] );
+		$this->assertStringContainsString( 'This connection is set to Read only. An administrator can change what it may do in WordPress, under Settings > IATO MCP > Connections.', $body['message'] );
 		$this->assertStringContainsString( 'Stop here', $body['message'] );
+		$this->assertArrayNotHasKey( 'status', $body );
 		$this->assertSame( [ true, 'a_new_tool' ], [ self::call( 'a_new_tool' )[0], 'a_new_tool' ] );
 		$this->assertSame( [], $this->ran );
 		$this->assertSame( [ 'update_post' ], array_filter( array_column( $this->store->refusals, 'tool_name' ) ) );

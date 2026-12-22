@@ -344,7 +344,10 @@ final class IATO_Test_OAuth_Store extends IATO_MCP_OAuth_Store {
 		return $out;
 	}
 
-	public function latest_grant( string $client_id, string $label ): ?string {
+	public function latest_grant( string $client_id, string $label ): string|false|null {
+		if ( $this->fail_reads ) {
+			return false;
+		}
 		$found = null;
 		foreach ( $this->grants as $id => $g ) {
 			if ( $g['client_id'] === $client_id && (string) ( $g['label'] ?? '' ) === $label && ( null === $found || $g['granted_at'] >= $this->grants[ $found ]['granted_at'] ) ) {

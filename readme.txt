@@ -4,7 +4,7 @@ Tags: mcp, ai, claude, elementor, seo
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.23.0
+Stable tag: 1.23.1
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -34,7 +34,7 @@ https://www.youtube.com/watch?v=gSX6Vc9Yask
 
 1. Install and activate the plugin.
 2. Open the setup wizard and copy your MCP server URL. It looks like `https://example.com/wp-json/iato-mcp/v1/message`.
-3. In Claude, add a custom connector with that URL. In ChatGPT, add it as a custom MCP server. Approve the connection on your WordPress site and choose what it may do. It starts on Drafts only, which writes new drafts and uploads images. Choose Full access to edit existing pages, menus and SEO, or to undo changes. Clients that use a config file connect with a WordPress Application Password instead, and the wizard gives you the config. A new Application Password does not work until you choose its permissions under Settings > IATO MCP > Connections.
+3. In Claude, add a custom connector with that URL. In ChatGPT, add it as a custom MCP server. Approve the connection on your WordPress site and choose what it may do. For Claude and ChatGPT, the approval screen starts on Full access, so your AI can edit pages, menus and SEO right away. Choose Drafts only or Read only to limit it. Other apps start on Drafts only until you choose. Clients that use a config file connect with a WordPress Application Password instead, and the wizard gives you the config. A new Application Password does not work until you choose its permissions under Settings > IATO MCP > Connections.
 4. Optional: add an IATO API key under Settings > IATO MCP for crawl-based audits. IATO's [Free plan](https://iato.ai/pricing) covers 500 pages per crawl.
 
 = Everything your AI can do =
@@ -157,7 +157,7 @@ The plugin also runs an OAuth 2.1 authorization server on your WordPress site, s
 1. Install the plugin from Plugins > Add New, or upload it to `/wp-content/plugins/iato-mcp/`.
 2. Activate it.
 3. Open the setup wizard, from the notice that appears or from the link under Settings > IATO MCP. It shows your MCP server URL.
-4. In Claude (claude.ai or Claude Desktop), add a custom connector, paste the MCP server URL, choose Continue, then Add. In ChatGPT on the web, add the URL as a custom MCP server. Either one sends you to your WordPress site: log in as an administrator, choose what the connection may do, and approve it. It starts on Drafts only, which writes new drafts and uploads images. Choose Full access if your AI should edit existing pages, menus and SEO, or undo changes. You can change this later under Settings > IATO MCP > Connections.
+4. In Claude (claude.ai or Claude Desktop), add a custom connector, paste the MCP server URL, choose Continue, then Add. In ChatGPT on the web, add the URL as a custom MCP server. Either one sends you to your WordPress site: log in as an administrator, choose what the connection may do, and approve it. For Claude and ChatGPT, the approval screen starts on Full access, so your AI can edit pages, menus and SEO right away. Choose Drafts only or Read only to limit it. Other apps start on Drafts only until you choose. You can change this later under Settings > IATO MCP > Connections.
 5. For a client that uses a config file instead, create an Application Password under Users > Profile, use the config the wizard gives you, and choose the password's permissions under Settings > IATO MCP > Connections. It is refused until you do.
 6. Optional: under Settings > IATO MCP, enter an IATO API key for the IATO tools. Use a separate IATO API key for each client site: a key gives access to every crawl in its IATO account, so a key shared between sites lets one site's administrators see the others' crawl data.
 
@@ -196,7 +196,9 @@ It is built for Elementor, including Theme Builder and the Atomic Editor. On Div
 
 = Why can't my AI edit an existing page? =
 
-New connections start on Drafts only. An administrator can change that under Settings > IATO MCP > Connections.
+Its connection is limited. Read only, Drafts only and Publish and lock cannot edit existing pages. When a call is refused for that reason, your AI is told which preset the connection has and where to change it, and it reports that to you instead of trying another way. An administrator can choose Full access under Settings > IATO MCP > Connections.
+
+For Claude and ChatGPT, the approval screen starts on Full access, so your AI can edit pages, menus and SEO right away. Choose Drafts only or Read only to limit it. Other apps start on Drafts only until you choose. Connections approved with version 1.23.0 started on Drafts only unless you chose another preset.
 
 = How does authentication work? =
 
@@ -250,12 +252,14 @@ That applies to every connection. To give one connection fewer tools than the ot
 
 Yes. Settings > IATO MCP > Connections lists every OAuth connection, every Application Password and the site API key. Each one has a preset, and you can adjust its tool list:
 
-* **Full access.** Every tool that is on for the site, as far as its WordPress user allows. Connections from before version 1.23.0 have this.
+* **Full access.** Every tool that is on for the site, as far as its WordPress user allows. It can change and publish live pages. For Claude and ChatGPT, the approval screen starts on this. Connections from before version 1.23.0 have this.
 * **Read only.** Read tools. It changes nothing.
-* **Drafts only.** Creates posts as drafts, edits its own drafts and uploads images. A new OAuth connection starts with this.
+* **Drafts only.** Creates posts as drafts, edits its own drafts and uploads images. Other apps start on this until you choose.
 * **Publish and lock.** The same, plus publishing its own posts, one a day unless you change the limit. Once a post is live the connection cannot change it, even if someone turns it back into a draft.
 
 Under the last two, a connection can write only to posts and images it created itself, and can read only those and published content. A change applies from the next call. Pause stops a connection without losing its permissions, and the tab shows its recent refusals.
+
+When an app connects again and its earlier connection at the same address was limited, the approval screen starts on that preset.
 
 This limits the damage a scheduled agent can do when a page it reads tricks it. It does not check whether what the agent writes is true.
 
@@ -276,7 +280,7 @@ Images over about 3 KB are sent in pieces with `media_upload_start`, `media_uplo
 == Screenshots ==
 
 1. Setup wizard: your MCP server URL, then connect Claude as a custom connector, or another client with an Application Password
-2. Approval screen: choose what a new connection may do, then approve it. It starts on Drafts only
+2. Approval screen: choose what a new connection may do, then approve it. For Claude and ChatGPT it starts on Full access, and other apps start on Drafts only
 3. Connections: what each connection may do, which user it acts as, and when it was last used
 4. Connected OAuth clients: revoke one connection, or all of them
 5. MCP connection: the server URL, the site API key, and the administrator every request with that key acts as
@@ -284,6 +288,13 @@ Images over about 3 KB are sent in pieces with `media_upload_start`, `media_uplo
 7. Page assets: page CSS and fonts, live preview links and page scripts waiting for approval, with buttons to remove or revoke them
 
 == Changelog ==
+
+= 1.23.1 =
+* Changed: For Claude and ChatGPT, the approval screen starts on Full access, so your AI can edit pages, menus and SEO right away. Choose Drafts only or Read only to limit it. Other apps start on Drafts only until you choose. The screen goes by where the app sends you back after you approve it (exactly claude.ai, claude.com or chatgpt.com over https, with no subdomain or port), never by the name the app gives itself. Developers can change the list with the `iato_mcp_oauth_full_access_hosts` filter.
+* Changed: When an app connects again and its earlier connection at the same address was limited, the approval screen starts on that preset. If that connection's settings are damaged or cannot be read, it starts on Drafts only.
+* Changed: Every approval screen that starts on Full access says "Approve only if you started this connection yourself just now."
+* Changed: When a connection's preset refuses a call, the refusal names the preset and where to change it, Settings > IATO MCP > Connections, and so do the instructions the AI client receives. The AI is still told to stop and report the refusal rather than look for another way. When the connection's permissions can be read, a refusal also carries the preset in a new `preset` field.
+* Unchanged: Existing connections keep their permissions. An approval that names no preset still gets Drafts only, and a new Application Password is still refused until an administrator chooses its permissions.
 
 = 1.23.0 =
 * New: Each AI connection has its own permissions, under Settings > IATO MCP > Connections: every OAuth connection, every Application Password and the site API key. Choose Full access, Read only, Drafts only, or Publish and lock, then adjust the tool list. The plugin checks them on every call, dry runs included, and the AI client sees only the tools it can use. Permissions only take access away: the site's tool switches and the WordPress user's role apply as before.
@@ -422,6 +433,9 @@ Images over about 3 KB are sent in pieces with `media_upload_start`, `media_uplo
 The changes in 1.15.1 and earlier are in [changelog.txt](https://plugins.trac.wordpress.org/browser/iato-mcp/trunk/changelog.txt).
 
 == Upgrade Notice ==
+
+= 1.23.1 =
+The OAuth approval screen now starts on Full access for Claude and ChatGPT, and on Drafts only for other apps. Existing connections keep their permissions. Refusals now name the connection's preset and where to change it.
 
 = 1.23.0 =
 Adds permissions per AI connection. Existing connections keep working, except Basic auth supplied by another plugin: switch those to an Application Password or OAuth. New Application Passwords need a preset under Settings > IATO MCP > Connections before they work.

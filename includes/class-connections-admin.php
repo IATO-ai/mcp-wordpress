@@ -353,11 +353,27 @@ final class IATO_MCP_Connections_Admin {
 		<?php
 	}
 
+	/**
+	 * What to do before an OAuth connection ends, and what the approval screen starts the new
+	 * one on (1.23.1): this connection's preset when it is limited and the app connects with
+	 * the same registration (IATO_MCP_OAuth::screen_preset()), otherwise the host rule.
+	 */
 	private static function end_warning( array $connection ): string {
+		$name   = $connection['name'] . ( '' !== $connection['label'] ? ' (' . $connection['label'] . ')' : '' );
+		$preset = (string) ( $connection['policy']['preset'] ?? '' );
+		if ( '' !== $preset && IATO_MCP_Connection_Policy::FULL !== $preset ) {
+			return sprintf(
+				/* translators: 1: the AI client's name, 2: a date, 3: name of a set of permissions, such as "Drafts only" */
+				__( '%1$s ends on %2$s. To keep it working, connect it again in the AI client before then. That makes a new connection. If the app connects with the same registration, the approval screen starts on %3$s, this connection\'s preset. Otherwise it starts on Full access for Claude and ChatGPT and on Drafts only for other apps. Under Drafts only or Publish and lock, the new connection cannot edit the posts this one created.', 'iato-mcp' ),
+				$name,
+				self::date( $connection['ends'] ),
+				IATO_MCP_Connection_Policy::preset_label( $preset )
+			);
+		}
 		return sprintf(
 			/* translators: 1: the AI client's name, 2: a date */
-			__( '%1$s ends on %2$s. To keep it working, connect it again in the AI client before then. That makes a new connection, which starts as Drafts only unless you choose another preset when you approve it. Under Drafts only or Publish and lock, the new connection cannot edit the posts this one created.', 'iato-mcp' ),
-			$connection['name'] . ( '' !== $connection['label'] ? ' (' . $connection['label'] . ')' : '' ),
+			__( '%1$s ends on %2$s. To keep it working, connect it again in the AI client before then. That makes a new connection. For Claude and ChatGPT the approval screen starts on Full access, and other apps start on Drafts only until you choose. Under Drafts only or Publish and lock, the new connection cannot edit the posts this one created.', 'iato-mcp' ),
+			$name,
 			self::date( $connection['ends'] )
 		);
 	}
