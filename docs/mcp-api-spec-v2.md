@@ -744,6 +744,29 @@ Each connection (an OAuth authorization, an Application Password, the site key) 
 
 **The user an OAuth connection acts as (1.24.0).** The administrator who approves a connection chooses the WordPress user it runs as: themselves, or a user who holds `edit_posts` and not `manage_options`. Capability checks, authorship and change receipts (`actor.user_id`) use that user. A token is refused with 401, and its grant revoked, when that user is gone, no longer holds `edit_posts` or has been given `manage_options`, or when the approver is gone or no longer holds `manage_options`; the token endpoint answers `invalid_grant` for a code or refresh token in the same case. Nothing falls back to the approver. Revoke reasons in the call log: `user_missing`, `user_demoted`, `user_promoted`, `approver_missing`, `approver_demoted`, `approver_deleted`, `user_deleted`.
 
+**The link check (1.25.0).** A connection's policy may hold `links: { mode, domains }` (`mode` `off`, `notify` or `hold`; `domains` exact host names or `*.` wildcards for subdomains) and `notify`, an email address. Both are optional and validated strictly: a policy with either one malformed is damaged and allows nothing. With `mode` other than `off`, every post the call puts live (publish, future, private, or a status registered as public or private; any post type but menu items, revisions and the like) is read as it is saved: markup attributes and `srcset`, inline styles, block attributes, embeds, forms, Elementor data, structured data, and addresses in the text. Relative addresses and the site's own hosts pass (with `www.` and without it); an address that cannot be read counts as unapproved. Settings that Elementor or a shortcode prints through `esc_url()` are read as printed, so `evil.example/x` in a link field is `http://evil.example/x`. A post that is already published or private is not checked when an edit leaves it in that status. A scheduled post is checked whenever it is edited, and again just before WordPress publishes it, against the link check of the connection that created it (`publish_future_post`, and `transition_post_status` for a plugin that publishes missed schedules itself). An Application Password with Full access and the link check on works on this plugin's routes only, as one with any other preset does, since WordPress's own REST API would publish without the check.
+
+- **`hold`.** A `wp_insert_post_data` filter saves the post as a draft, so it is never live, not even for one request; a post that had no date of its own keeps none. The call's other changes are kept. A post that went live in the call some other way (another plugin's hook) is taken back to a draft once the handler returns, and page caches are purged; having been live, it stays locked and keeps the day's slot. The answer is an `isError` result:
+
+  ```json
+  {
+    "error": "connection_link_held",
+    "message": "Post 42 was saved as a draft and not published: …",
+    "reason": "unapproved_links",
+    "target_id": 42,
+    "post_ids": [42],
+    "post_status": "draft",
+    "unapproved": ["cdn.example.net", "1 address that cannot be read"],
+    "preset": "publish_and_lock",
+    "result": { "…": "what the tool answered, change receipts included" }
+  }
+  ```
+
+  It is recorded under Recent refusals. Under Publish and lock the day's slot is given back and the post is not locked. `unapproved` lists host names, sorted, then a count of addresses that could not be read. `preset` names the connection's preset, as on every refusal; the message says where an administrator approves more domains rather than naming the preset, because the link check holds the post under any preset. A dry run of `create_post` or `update_post` answers the same code with `dry_run: true`, `target_id` 0 for a post it would create, and no `result`; other tools' dry runs do not predict it. `POST /iato-mcp/v1/rollback` answers 403 with the same data, without `result`.
+- **`notify`.** The post is published and the addresses are emailed.
+- **Emails.** Sent with `wp_mail()` on `shutdown`, after the response (the ending warning from the daily cleanup job): to the connection's `notify` address on a publish, on a held post, on the connection's first refused call each day, and 14 days before an OAuth connection ends; with the link check on and no address, the link check emails go to `admin_email`. They hold the post's title and link and the addresses, never content, with each dot written `[.]`.
+- **Instructions.** `initialize` names the approved domains and what happens to other links.
+
 ---
 
 ## Backwards Compatibility

@@ -98,6 +98,8 @@ class IATO_MCP_Connection_Store {
 			publish_count INT UNSIGNED NOT NULL DEFAULT 0,
 			busy_until DATETIME DEFAULT NULL,
 			busy_token CHAR(32) DEFAULT NULL,
+			refusal_mailed_day CHAR(10) DEFAULT NULL,
+			end_warned_at DATETIME DEFAULT NULL,
 			PRIMARY KEY  (id),
 			UNIQUE KEY connection_key (connection_key),
 			KEY ended_at (ended_at)
@@ -258,6 +260,40 @@ class IATO_MCP_Connection_Store {
 		global $wpdb;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Custom table write.
 		$wpdb->query( $wpdb->prepare( 'UPDATE %i SET publish_count = publish_count - 1 WHERE connection_key = %s AND publish_day = %s AND publish_count > 0', self::connections_table(), $connection_key, $day ) );
+	}
+
+	// ── Emails sent once (1.25.0) ─────────────────────────────────────────
+
+	/** The day's first refusal is emailed. True for the one call that gets to send it. */
+	public function claim_refusal_mail( string $connection_key, string $day ): bool {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The claim is the write.
+		return 1 === $wpdb->query( $wpdb->prepare( 'UPDATE %i SET refusal_mailed_day = %s WHERE connection_key = %s AND (refusal_mailed_day IS NULL OR refusal_mailed_day <> %s)', self::connections_table(), $day, $connection_key, $day ) );
+	}
+
+	/** The warning that a connection is about to end is sent once. True for the run that sends it. */
+	public function claim_end_warning( string $connection_key, string $at ): bool {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The claim is the write.
+		return 1 === $wpdb->query( $wpdb->prepare( 'UPDATE %i SET end_warned_at = %s WHERE connection_key = %s AND end_warned_at IS NULL AND ended_at IS NULL', self::connections_table(), $at, $connection_key ) );
+	}
+
+	/**
+	 * Published posts of these types after $after, oldest first: the scan for the
+	 * domains a site already links to.
+	 *
+	 * @param string[] $types
+	 * @return int[]
+	 */
+	public function published_ids( int $after, int $limit, array $types ): array {
+		global $wpdb;
+		if ( [] === $types ) {
+			return [];
+		}
+		$in = implode( ', ', array_fill( 0, count( $types ), '%s' ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $in is placeholders only.
+		$ids = $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM %i WHERE ID > %d AND post_status = 'publish' AND post_type IN ({$in}) ORDER BY ID ASC LIMIT %d", $wpdb->posts, $after, ...array_merge( array_values( $types ), [ $limit ] ) ) );
+		return array_map( 'intval', is_array( $ids ) ? $ids : [] );
 	}
 
 	/** Mark the connection as writing until $until, unless another call of it is. */

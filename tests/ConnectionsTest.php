@@ -200,6 +200,19 @@ final class ConnectionsTest extends TestCase {
 		}
 	}
 
+	/** Full access with the link check on: WordPress's own REST API would publish without it. */
+	public function test_a_full_access_password_with_the_link_check_works_with_this_plugin_only(): void {
+		$key = 'app:' . self::UUID;
+		foreach ( [ 'off' => false, 'notify' => true, 'hold' => true ] as $mode => $contained ) {
+			$policy                    = IATO_MCP_Connection_Policy::with_notices( IATO_MCP_Connection_Policy::make( 'full' ), $mode, [ 'example.com' ], '' );
+			$this->store->rows[ $key ] = IATO_Test_Connection_Store::row( $key, 'application_password', 5, $policy );
+			$this->assertSame( $contained, IATO_MCP_Connections::is_contained( self::UUID ), $mode );
+			$result = $this->elsewhere( '/wp/v2/posts' );
+			$this->assertSame( $contained, $result instanceof WP_Error, $mode );
+			$this->assertTrue( $this->elsewhere( '/iato-mcp/v1/message' ), $mode );
+		}
+	}
+
 	/**
 	 * A plugin that gives out tokens takes a user name and password on a REST route of its
 	 * own and has WordPress check them there.

@@ -14,7 +14,9 @@
 # connection it has (step 8), and running the steps again gives nothing back to
 # one that has been restricted or is new; a site at schema 8 (1.23.0) gets the
 # grants' approved_by, filled with the user each grant acts as (step 9), and a
-# replay leaves a grant approved for another user as it is.
+# replay leaves a grant approved for another user as it is; a site at schema 9
+# (1.24.0) gets the connections table's refusal_mailed_day and end_warned_at
+# (step 10), and a replay keeps their values.
 #
 # All state is prepared and read through `wp db query`, which does not boot
 # WordPress: any `wp option` / `wp eval` call would run the plugin's
@@ -180,7 +182,7 @@ check "field widened" "$(coltype "$R" field)" "varchar:255"
 check "no problem recorded" "$(opt iato_mcp_schema_health)" ""
 check "receipt rows unchanged" "$(Q "SELECT COUNT(*) FROM $R")" "$RECEIPTS_BEFORE"
 
-echo "# I. the repair (step 9 runs it, as steps 7 and 8 did) when the database refuses an ALTER: the site works, the problem is recorded, the retry waits"
+echo "# I. the repair (step 10 runs it, as steps 7, 8 and 9 did) when the database refuses an ALTER: the site works, the problem is recorded, the retry waits"
 MU=wp-content/mu-plugins/iato-mcp-test-refuse-alter.php
 W mkdir -p wp-content/mu-plugins
 W cp wp-content/plugins/mcp-wordpress/tests/wp-env/mu-schema-refuse-alter.php "$MU"
@@ -190,7 +192,7 @@ attempts() { opt iato_mcp_schema_health | grep -o '"attempts";i:[0-9]*' | grep -
 X "ALTER TABLE $R FORCE"
 X "ALTER TABLE $R DROP COLUMN pruned_at"
 setopt_ iato_test_refuse_alter 1
-setopt_ iato_mcp_schema_version 8 # From 7 or below, more than one step would make an attempt.
+setopt_ iato_mcp_schema_version 9 # From 8 or below, more than one step would make an attempt.
 load
 check "the step did not stop the run" "$(opt iato_mcp_schema_version)" "$LATEST"
 check "the site still answers" "$(curl -s -o /dev/null -w '%{http_code}' "$B/")" "200"
@@ -211,7 +213,7 @@ check "and the problem is gone" "$(opt iato_mcp_schema_health)" ""
 X "ALTER TABLE $R FORCE"
 X "ALTER TABLE $R DROP COLUMN pruned_at"
 setopt_ iato_test_refuse_alter 1
-setopt_ iato_mcp_schema_version 8
+setopt_ iato_mcp_schema_version 9
 load
 check "the problem is recorded again" "$(health_has pruned_at)" "1"
 X "DELETE FROM $O WHERE option_name = 'iato_test_refuse_alter'"
@@ -275,6 +277,24 @@ check "replayed: schema version latest" "$(opt iato_mcp_schema_version)" "$LATES
 check "replayed: a grant for another user keeps its approver" "$(Q "SELECT CONCAT(user_id, ':', approved_by) FROM $G WHERE grant_id='$OTHER'")" "7:3"
 check "replayed: the existing grant unchanged" "$(Q "SELECT approved_by FROM $G WHERE grant_id='$GRANT'")" "1"
 X "DELETE FROM $G WHERE grant_id='$OTHER'"
+
+echo "# L. site at schema 9 (1.24.0): step 10 adds what the connection emails keep"
+X "ALTER TABLE $C FORCE"
+for c in refusal_mailed_day end_warned_at; do [ "$(col "$C" $c)" = "1" ] && X "ALTER TABLE $C DROP COLUMN $c"; done
+setopt_ iato_mcp_schema_version 9
+check "no refusal_mailed_day before the load" "$(col "$C" refusal_mailed_day)" "0"
+load
+check "schema version latest" "$(opt iato_mcp_schema_version)" "$LATEST"
+check "connections have refusal_mailed_day" "$(col "$C" refusal_mailed_day)" "1"
+check "and end_warned_at" "$(col "$C" end_warned_at)" "1"
+check "no problem recorded" "$(opt iato_mcp_schema_health)" ""
+check "the site key keeps its policy" "$(preset site_key)" "full"
+X "UPDATE $C SET end_warned_at = '$NOW', refusal_mailed_day = '2026-01-01' WHERE connection_key='site_key'"
+delopt iato_mcp_schema_version
+load
+check "replayed: schema version latest" "$(opt iato_mcp_schema_version)" "$LATEST"
+check "replayed: what was recorded stays" "$(Q "SELECT CONCAT(end_warned_at IS NOT NULL, ':', refusal_mailed_day) FROM $C WHERE connection_key='site_key'")" "1:2026-01-01"
+X "UPDATE $C SET end_warned_at = NULL, refusal_mailed_day = NULL WHERE connection_key='site_key'"
 
 # Cleanup
 delopt iato_test_refuse_alter

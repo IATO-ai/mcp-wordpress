@@ -201,6 +201,8 @@ class IATO_MCP_Connection_Policy {
 	public static function init(): void {
 		add_action( 'transition_post_status', [ self::class, 'on_status_change' ], 10, 3 );
 		add_action( 'deleted_post', [ self::class, 'on_deleted' ] );
+		// Before WordPress's own check_and_publish_future_post() at 10.
+		add_action( 'publish_future_post', [ self::class, 'check_scheduled' ], 5 );
 	}
 
 	// ── Presets and tool lists ────────────────────────────────────────────
@@ -317,10 +319,7 @@ class IATO_MCP_Connection_Policy {
 		if ( ! is_array( $policy ) || self::VERSION !== ( $policy['version'] ?? null ) || ! in_array( $policy['preset'] ?? null, self::PRESETS, true ) ) {
 			return $damaged;
 		}
-		if ( self::FULL === $policy['preset'] ) {
-			return self::is_list_of_strings( $policy['tools_off'] ?? null ) ? $policy : $damaged;
-		}
-		if ( ! self::is_list_of_strings( $policy['tools'] ?? null ) ) {
+		if ( self::FULL === $policy['preset'] ? ! self::is_list_of_strings( $policy['tools_off'] ?? null ) : ! self::is_list_of_strings( $policy['tools'] ?? null ) ) {
 			return $damaged;
 		}
 		if ( self::has_post_limits( $policy['preset'] ) ) {
@@ -329,7 +328,90 @@ class IATO_MCP_Connection_Policy {
 				return $damaged;
 			}
 		}
+		return self::notices_are_whole( $policy ) ? $policy : $damaged;
+	}
+
+	/** The link check and the email address, when a policy has them (1.25.0). */
+	private static function notices_are_whole( array $policy ): bool {
+		if ( array_key_exists( 'links', $policy ) ) {
+			$links = $policy['links'];
+			if ( ! is_array( $links ) || ! in_array( $links['mode'] ?? null, IATO_MCP_Link_Check::MODES, true ) || ! self::is_list_of_strings( $links['domains'] ?? null ) || count( $links['domains'] ) > IATO_MCP_Link_Check::MAX_DOMAINS ) {
+				return false;
+			}
+			foreach ( $links['domains'] as $domain ) {
+				if ( IATO_MCP_Link_Check::normalize_entry( $domain ) !== $domain ) {
+					return false;
+				}
+			}
+		}
+		return ! array_key_exists( 'notify', $policy ) || ( is_string( $policy['notify'] ) && false !== is_email( $policy['notify'] ) );
+	}
+
+	// ── Links and emails (1.25.0) ─────────────────────────────────────────
+
+	/** off, notify or hold. A policy without the setting is off, as every one was before 1.25.0. */
+	public static function link_mode( array $policy ): string {
+		$mode = $policy['links']['mode'] ?? IATO_MCP_Link_Check::OFF;
+		return in_array( $mode, IATO_MCP_Link_Check::MODES, true ) ? $mode : IATO_MCP_Link_Check::OFF;
+	}
+
+	/** @return string[] Exact host names, and *.host for subdomains. */
+	public static function approved_domains( array $policy ): array {
+		return is_array( $policy['links']['domains'] ?? null ) ? $policy['links']['domains'] : [];
+	}
+
+	/** Where this connection's emails go, or ''. */
+	public static function notify_address( array $policy ): string {
+		return is_string( $policy['notify'] ?? null ) ? $policy['notify'] : '';
+	}
+
+	/**
+	 * The policy with this link check and email address. What is left at its default is
+	 * not stored, so a policy that uses neither reads as it did before 1.25.0.
+	 *
+	 * @param string[] $domains Entries as typed; those that are not a host are dropped.
+	 */
+	public static function with_notices( array $policy, string $mode, array $domains, string $address ): array {
+		unset( $policy['links'], $policy['notify'] );
+		$mode = in_array( $mode, IATO_MCP_Link_Check::MODES, true ) ? $mode : IATO_MCP_Link_Check::OFF;
+		$kept = [];
+		foreach ( $domains as $domain ) {
+			$entry = is_string( $domain ) ? IATO_MCP_Link_Check::normalize_entry( $domain ) : null;
+			if ( null !== $entry ) {
+				$kept[ $entry ] = true;
+			}
+		}
+		$kept = array_keys( $kept );
+		sort( $kept );
+		$kept = array_slice( $kept, 0, IATO_MCP_Link_Check::MAX_DOMAINS );
+		if ( IATO_MCP_Link_Check::OFF !== $mode || [] !== $kept ) {
+			$policy['links'] = [ 'mode' => $mode, 'domains' => $kept ];
+		}
+		$address = trim( $address );
+		if ( '' !== $address && false !== is_email( $address ) ) {
+			$policy['notify'] = $address;
+		}
 		return $policy;
+	}
+
+	/** Can this preset put a post live? Only then is there anything for the link check to do. */
+	public static function can_publish( string $preset ): bool {
+		return in_array( $preset, [ self::FULL, self::PUBLISH_AND_LOCK ], true );
+	}
+
+	/** What the agent is told about links, or ''. */
+	private static function links_instructions( array $policy ): string {
+		$mode = self::link_mode( $policy );
+		if ( IATO_MCP_Link_Check::OFF === $mode || ! self::can_publish( $policy['preset'] ) ) {
+			return '';
+		}
+		$domains = self::approved_domains( $policy );
+		$list    = [] === $domains ? 'none' : implode( ', ', array_slice( $domains, 0, 50 ) ) . ( count( $domains ) > 50 ? sprintf( ', and %d more', count( $domains ) - 50 ) : '' );
+		$then    = IATO_MCP_Link_Check::HOLD === $mode
+			? 'A post that also links anywhere else is saved as a draft instead of being published, and the site owner is emailed the addresses: the call is answered with connection_link_held. Then stop and report it to the person who runs this site.'
+			: 'When a post it publishes links anywhere else, the site owner is emailed the addresses.';
+		return "LINKS:
+Posts this connection publishes may link to this site and to these domains: " . $list . '. *.example.com covers the subdomains of example.com, not example.com itself. Links, images, embeds, forms and addresses written in the text all count. ' . $then;
 	}
 
 	private static function is_list_of_strings( mixed $value ): bool {
@@ -370,11 +452,13 @@ class IATO_MCP_Connection_Policy {
 			$refusal = self::refuse_connection();
 			return null === $refusal ? '' : $refusal->get_error_message();
 		}
-		$mine = self::tools_of_connection( $tools );
+		$mine  = self::tools_of_connection( $tools );
+		$links = self::links_instructions( $policy );
 		if ( self::FULL === $policy['preset'] ) {
 			$off = array_values( array_diff( $tools, $mine ) );
-			return [] === $off ? $full : $full . "\n\nNOT FOR THIS CONNECTION:\nThis connection is set to Full access, and an administrator has switched these tools\noff for it, whatever the text above says: " . implode( ', ', $off ) . '.'
+			$out = [] === $off ? $full : $full . "\n\nNOT FOR THIS CONNECTION:\nThis connection is set to Full access, and an administrator has switched these tools\noff for it, whatever the text above says: " . implode( ', ', $off ) . '.'
 				. "\nA call to one is refused, and nothing is changed. Then stop and report the refusal to the person who runs this site, and tell them an administrator can change this connection's tools in WordPress, under " . self::SETTINGS_PLACE . '. Do not look for another tool or another way to get the same result.';
+			return '' === $links ? $out : $out . "\n\n" . $links;
 		}
 
 		$has   = static fn( string ...$names ): bool => [] === array_diff( $names, $mine );
@@ -428,6 +512,9 @@ class IATO_MCP_Connection_Policy {
 			$parts[] = "ELEMENTOR:\n" . $text;
 		} elseif ( $elementor && $has( 'create_post' ) && ! $has( 'update_elementor_data' ) ) {
 			$parts[] = "ELEMENTOR:\nThis site uses Elementor, and this connection cannot write Elementor layouts. Posts it creates hold plain content. Tell the person when a post needs the site's layout.";
+		}
+		if ( '' !== $links ) {
+			$parts[] = $links;
 		}
 		return implode( "\n\n", $parts );
 	}
@@ -489,6 +576,7 @@ class IATO_MCP_Connection_Policy {
 		}
 		$data       = (array) $error->get_error_data();
 		$connection = IATO_MCP_Connections::current();
+		IATO_MCP_Connection_Notices::refused( $connection, $tool, $error );
 		IATO_MCP_Connection_Store::instance()->add_refusal( [
 			'created_at'     => IATO_MCP_Connections::now(),
 			'connection_key' => $connection['key'] ?? '',
@@ -549,16 +637,28 @@ class IATO_MCP_Connection_Policy {
 			'live'     => false,
 			'turn'     => '',
 			'waited'   => false,
+			// 1.25.0: the link check, and what went live or was held in this call.
+			'links'    => is_array( $connection['policy'] ?? null ) ? self::link_mode( $connection['policy'] ) : IATO_MCP_Link_Check::OFF,
+			'went'     => [],
+			'held'     => [],
+			'held_new' => null,
 		];
-		if ( ! self::$call['limited'] ) {
-			return null;
-		}
 		if ( self::$call['read'] ) {
-			return self::check_read( $args );
+			return self::$call['limited'] ? self::check_read( $args ) : null;
 		}
-		add_filter( 'wp_insert_post_data', [ self::class, 'keep_unpublished' ], PHP_INT_MAX, 2 );
-		add_filter( 'pre_do_shortcode_tag', [ self::class, 'hide_unpublished_template' ], PHP_INT_MAX, 3 );
-		$refusal = self::check_write( $tool, $args );
+		if ( self::$call['limited'] ) {
+			add_filter( 'wp_insert_post_data', [ self::class, 'keep_unpublished' ], PHP_INT_MAX, 2 );
+			add_filter( 'pre_do_shortcode_tag', [ self::class, 'hide_unpublished_template' ], PHP_INT_MAX, 3 );
+		}
+		// Added after keep_unpublished, so it sees what that left live.
+		if ( IATO_MCP_Link_Check::HOLD === self::$call['links'] ) {
+			add_filter( 'wp_insert_post_data', [ self::class, 'hold_links' ], PHP_INT_MAX, 3 );
+			add_filter( 'wp_insert_post', [ self::class, 'note_held_id' ], 0, 3 ); // An action: WordPress keeps both in one list.
+		}
+		$refusal = self::$call['limited'] ? self::check_write( $tool, $args ) : null;
+		if ( null === $refusal && self::$call['dry_run'] ) {
+			$refusal = self::would_hold( $tool, $args );
+		}
 		if ( null !== $refusal ) {
 			self::end_call( true );
 		}
@@ -566,26 +666,268 @@ class IATO_MCP_Connection_Policy {
 	}
 
 	/**
-	 * The call is over. Gives the day's publish back when nothing went live.
+	 * The call is over. Gives the day's publish back when nothing went live, and (1.25.0)
+	 * checks the links of what went live.
 	 *
 	 * @param bool $returned False when the handler threw. The publish stays taken then:
 	 *                       the post may be live without WordPress having said so.
+	 * @return WP_Error|null connection_link_held when a post was kept as a draft for its
+	 *                       links: the call's answer, in place of the handler's.
 	 */
-	public static function end_call( bool $returned ): void {
+	public static function end_call( bool $returned ): ?WP_Error {
 		$call       = self::$call;
 		self::$call = null;
-		if ( null === $call || ! $call['limited'] || $call['read'] ) {
+		if ( null === $call || $call['read'] ) {
+			return null;
+		}
+		if ( IATO_MCP_Link_Check::HOLD === $call['links'] ) {
+			remove_filter( 'wp_insert_post_data', [ self::class, 'hold_links' ], PHP_INT_MAX );
+			remove_filter( 'wp_insert_post', [ self::class, 'note_held_id' ], 0 );
+		}
+		$held = null;
+		try {
+			$held = $call['dry_run'] ? null : self::after_publishing( $call );
+		} catch ( \Throwable $e ) {
+			// Another plugin's hook on the save that takes a post back, or the mail: the
+			// call's own answer stands.
+			if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
+				error_log( '[iato-mcp] link check after the call: ' . get_class( $e ) . ': ' . $e->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+			}
+		} finally {
+			if ( $call['limited'] ) {
+				remove_filter( 'wp_insert_post_data', [ self::class, 'keep_unpublished' ], PHP_INT_MAX );
+				remove_filter( 'pre_do_shortcode_tag', [ self::class, 'hide_unpublished_template' ], PHP_INT_MAX );
+				$store = IATO_MCP_Connection_Store::instance();
+				if ( '' !== $call['claimed'] && $returned && ! $call['live'] ) {
+					$store->release_publish( $call['key'], $call['claimed'] );
+				}
+				if ( '' !== $call['turn'] ) {
+					$store->release_busy( $call['key'], $call['turn'] );
+				}
+			}
+		}
+		return $held;
+	}
+
+	// ── The link check (1.25.0) ───────────────────────────────────────────
+
+	/** Post types that are no page of their own, or are written for WordPress's own use. */
+	private const NOT_CHECKED_TYPES = [ 'attachment', 'revision', 'nav_menu_item', 'customize_changeset', 'oembed_cache', 'user_request', 'custom_css', 'wp_global_styles', 'wp_font_family', 'wp_font_face' ];
+
+	/**
+	 * wp_insert_post_data, after keep_unpublished(): a post this call would put live
+	 * stays a draft when it links to an address the connection is not approved for. It
+	 * is never live, not even for a moment. Edits to a post that is live already are
+	 * not checked, except a scheduled one, which goes live later with no call to check
+	 * it, and one moving between live statuses (private or scheduled to published).
+	 *
+	 * The text is read twice: as filtered, and as given. keeping_post_columns(), which
+	 * runs after this, puts back the given text of a column the call does not change.
+	 */
+	public static function hold_links( array $data, mixed $postarr = [], mixed $given = [] ): array {
+		if ( null === self::$call || IATO_MCP_Link_Check::HOLD !== self::$call['links'] || ! self::is_live( (string) ( $data['post_status'] ?? '' ) ) || in_array( (string) ( $data['post_type'] ?? '' ), self::NOT_CHECKED_TYPES, true ) ) {
+			return $data;
+		}
+		$postarr = (array) $postarr;
+		$id      = (int) ( $postarr['ID'] ?? 0 );
+		$before  = $id > 0 ? get_post( $id ) : null;
+		if ( $before && (string) $before->post_status === (string) $data['post_status'] && 'future' !== (string) $data['post_status'] ) {
+			return $data;
+		}
+		$given = (array) $given;
+		$more  = [];
+		foreach ( [ 'post_content' => 'content', 'post_excerpt' => 'excerpt' ] as $column => $where ) {
+			if ( is_string( $given[ $column ] ?? null ) && $given[ $column ] !== ( $data[ $column ] ?? null ) ) {
+				$more[ $where ] = (string) wp_unslash( $given[ $column ] );
+			}
+		}
+		$bad = IATO_MCP_Link_Check::unapproved_in_post( $before ? $id : 0, self::approved_domains( self::$call['policy'] ), (string) wp_unslash( $data['post_content'] ?? '' ), (string) wp_unslash( $data['post_excerpt'] ?? '' ), $more );
+		if ( [] === $bad ) {
+			return $data;
+		}
+		$data['post_status'] = 'draft';
+		// Saved as publish, WordPress has fixed the date to now. A draft that had no date
+		// of its own keeps none, so it goes out with the date a person publishes it on.
+		$dated = '' !== (string) ( $postarr['post_date_gmt'] ?? '' ) && '0000-00-00 00:00:00' !== (string) $postarr['post_date_gmt'];
+		if ( $before ? '0000-00-00 00:00:00' === (string) $before->post_date_gmt && ! $dated : ! $dated && empty( $postarr['post_date'] ) ) {
+			$data['post_date_gmt'] = '0000-00-00 00:00:00';
+		}
+		if ( $before ) {
+			self::$call['held'][ $id ] = $bad;
+		} else {
+			self::$call['held_new'] = [ 'type' => (string) ( $data['post_type'] ?? '' ), 'unapproved' => $bad ];
+		}
+		return $data;
+	}
+
+	/** wp_insert_post: the ID of a new post hold_links() kept as a draft. */
+	public static function note_held_id( mixed $post_id, mixed $post = null, mixed $update = false ): void {
+		$pending = self::$call['held_new'] ?? null;
+		if ( null === $pending || $update || ! is_object( $post ) || $pending['type'] !== $post->post_type ) {
 			return;
 		}
-		remove_filter( 'wp_insert_post_data', [ self::class, 'keep_unpublished' ], PHP_INT_MAX );
-		remove_filter( 'pre_do_shortcode_tag', [ self::class, 'hide_unpublished_template' ], PHP_INT_MAX );
-		$store = IATO_MCP_Connection_Store::instance();
-		if ( '' !== $call['claimed'] && $returned && ! $call['live'] ) {
-			$store->release_publish( $call['key'], $call['claimed'] );
+		self::$call['held_new']                = null;
+		self::$call['held'][ (int) $post_id ] = $pending['unapproved'];
+	}
+
+	/**
+	 * What went live in this call is checked once more, as stored: in hold mode a post
+	 * that went live some other way is taken back to a draft. The emails go after the
+	 * response.
+	 */
+	private static function after_publishing( array $call ): ?WP_Error {
+		$published = [];
+		foreach ( array_keys( $call['went'] ) as $id ) {
+			$post = get_post( $id );
+			if ( ! $post || ! self::is_live( (string) $post->post_status ) ) {
+				continue;
+			}
+			$bad = IATO_MCP_Link_Check::OFF === $call['links'] ? [] : IATO_MCP_Link_Check::unapproved_in_post( $id, self::approved_domains( $call['policy'] ) );
+			if ( IATO_MCP_Link_Check::HOLD === $call['links'] && [] !== $bad ) {
+				self::take_back( $id );
+				$call['held'][ $id ] = $bad;
+				continue;
+			}
+			$published[ $id ] = $bad;
 		}
-		if ( '' !== $call['turn'] ) {
-			$store->release_busy( $call['key'], $call['turn'] );
+		if ( [] !== $published ) {
+			IATO_MCP_Connection_Notices::published( $call, $published );
 		}
+		if ( [] === $call['held'] ) {
+			return null;
+		}
+		IATO_MCP_Connection_Notices::held( $call, $call['held'] );
+		return self::held( $call['held'], false );
+	}
+
+	/**
+	 * A post that went live with links the check holds goes back to a draft. Its page
+	 * may have been cached in the moment it was live, and the call's own purge has run.
+	 */
+	private static function take_back( int $id ): void {
+		IATO_MCP_Auth::update_post_fields( [ 'ID' => $id, 'post_status' => 'draft' ] );
+		if ( IATO_MCP_Cache::is_enabled() ) {
+			try {
+				IATO_MCP_Cache::purge( 'all', $id );
+			} catch ( \Throwable $e ) {
+				if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
+					error_log( '[iato-mcp] link check purge: ' . get_class( $e ) . ': ' . $e->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+				}
+			}
+		}
+	}
+
+	/** Posts the scheduled check has looked at in this request. @var array<int,true> */
+	private static array $scheduled_checked = [];
+
+	/**
+	 * publish_future_post, before WordPress publishes a scheduled post: one a connection
+	 * created is checked against that connection's link check, since no call is there
+	 * to do it. Kept as a draft in hold mode; reported in notify mode.
+	 */
+	public static function check_scheduled( mixed $post_id ): void {
+		$post = get_post( (int) $post_id );
+		if ( ! $post || 'future' !== $post->post_status || strtotime( $post->post_date_gmt . ' GMT' ) > time() ) {
+			return; // WordPress reschedules it and does nothing now.
+		}
+		self::check_without_call( $post, false );
+	}
+
+	/**
+	 * A post going live with no call: the scheduled check, or what another plugin did
+	 * with wp_publish_post(). Only a post a connection created, and only once a request.
+	 *
+	 * @param bool $live Already live: the backstop for a post published another way.
+	 */
+	private static function check_without_call( object $post, bool $live ): void {
+		$id = (int) $post->ID;
+		if ( isset( self::$scheduled_checked[ $id ] ) || in_array( (string) $post->post_type, self::NOT_CHECKED_TYPES, true ) ) {
+			return;
+		}
+		self::$scheduled_checked[ $id ] = true;
+		try {
+			$object = IATO_MCP_Connection_Store::instance()->object( $id );
+			$row    = null === $object ? null : IATO_MCP_Connection_Store::instance()->find( (string) $object['connection_key'] );
+			$policy = null === $row ? null : self::parse( (string) $row['policy'] );
+			if ( ! is_array( $policy ) || IATO_MCP_Link_Check::OFF === self::link_mode( $policy ) ) {
+				return;
+			}
+			$mode = self::link_mode( $policy );
+			$bad  = IATO_MCP_Link_Check::unapproved_in_post( $id, self::approved_domains( $policy ) );
+			$call = [ 'key' => (string) $row['connection_key'], 'policy' => $policy, 'links' => $mode ];
+			if ( IATO_MCP_Link_Check::HOLD === $mode && [] !== $bad ) {
+				if ( $live ) {
+					self::take_back( $id );
+				} else {
+					IATO_MCP_Auth::update_post_fields( [ 'ID' => $id, 'post_status' => 'draft' ] );
+				}
+				IATO_MCP_Connection_Notices::held( $call, [ $id => $bad ], true );
+				return;
+			}
+			IATO_MCP_Connection_Notices::published( $call, [ $id => $bad ], true );
+		} catch ( \Throwable $e ) {
+			if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
+				error_log( '[iato-mcp] link check of a scheduled post: ' . get_class( $e ) . ': ' . $e->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+			}
+		}
+	}
+
+	/**
+	 * A dry run of create_post or update_post that would put a post live with links
+	 * that are not approved: what the real call would do.
+	 */
+	private static function would_hold( string $tool, array $args ): ?WP_Error {
+		if ( IATO_MCP_Link_Check::HOLD !== self::$call['links'] || ! in_array( $tool, [ 'create_post', 'update_post' ], true ) || ! is_string( $args['status'] ?? null ) || ! self::is_live( $args['status'] ) ) {
+			return null;
+		}
+		$id   = 'update_post' === $tool ? self::id_from( $args, [ 'id', 'post_id' ] ) : 0;
+		$post = $id > 0 ? get_post( $id ) : null;
+		if ( 'update_post' === $tool && ( ! $post || self::is_live( (string) $post->post_status ) ) ) {
+			return null;
+		}
+		$type = $post ? (string) $post->post_type : ( is_string( $args['post_type'] ?? null ) ? $args['post_type'] : 'post' );
+		if ( in_array( $type, self::NOT_CHECKED_TYPES, true ) ) {
+			return null;
+		}
+		$content = is_string( $args['content'] ?? null )
+			? ( function_exists( 'iato_mcp_post_content_as_stored' ) ? iato_mcp_post_content_as_stored( $args['content'], $id ) : $args['content'] )
+			: (string) ( $post->post_content ?? '' );
+		$excerpt = is_string( $args['excerpt'] ?? null ) ? $args['excerpt'] : (string) ( $post->post_excerpt ?? '' );
+		$bad     = IATO_MCP_Link_Check::unapproved_in_post( $id, self::approved_domains( self::$call['policy'] ), $content, $excerpt );
+		return [] === $bad ? null : self::held( [ $id => $bad ], true );
+	}
+
+	/**
+	 * connection_link_held. Not a refusal of the call: the changes were saved, as a draft.
+	 *
+	 * @param array<int,array> $held post ID (0 for one a dry run would create) => the addresses
+	 */
+	private static function held( array $held, bool $dry_run ): WP_Error {
+		$ids   = array_keys( $held );
+		$hosts = IATO_MCP_Link_Check::summary( array_merge( ...array_values( $held ) ) );
+		$what  = 1 === count( $ids ) ? ( $ids[0] > 0 ? sprintf( 'Post %d', $ids[0] ) : 'The post' ) : 'Posts ' . implode( ', ', $ids );
+		$links = 'it links to addresses this connection is not approved for: ' . implode( ', ', $hosts ) . '.';
+		$text  = $dry_run
+			? sprintf( '%s would be saved as a draft and not published: %s', $what, $links )
+			: sprintf( '%1$s %2$s saved as a draft and not published: %3$s The site owner has been emailed the addresses and a link to review %4$s.', $what, 1 === count( $ids ) ? 'was' : 'were', $links, 1 === count( $ids ) ? 'it' : 'them' );
+		$data  = [
+			'status'      => 403,
+			'reason'      => 'unapproved_links',
+			'target_id'   => $ids[0],
+			'post_ids'    => $ids,
+			'post_status' => 'draft',
+			'unapproved'  => $hosts,
+		];
+		if ( $dry_run ) {
+			$data['dry_run'] = true;
+		}
+		// The preset, as on every refusal (1.23.1). The text names the link check rather than
+		// the preset, because it is the approved domains that hold the post, under any preset.
+		$preset = (string) ( IATO_MCP_Connections::current()['policy']['preset'] ?? '' );
+		if ( isset( self::PRESET_NAMES[ $preset ] ) ) {
+			$data['preset'] = $preset;
+		}
+		return new WP_Error( 'connection_link_held', $text . ' A person has to review it. An administrator can approve more domains for this connection in WordPress, under ' . self::SETTINGS_PLACE . '. Stop here and report this to the person who runs this site. Do not try to publish it another way.', $data );
 	}
 
 	/**
@@ -1194,8 +1536,19 @@ class IATO_MCP_Connection_Policy {
 			return;
 		}
 		IATO_MCP_Connection_Store::instance()->lock_object( (int) $post->ID, IATO_MCP_Connections::now() );
-		if ( null !== self::$call && ( isset( self::$call['approved'][ (int) $post->ID ] ) || ( 'create_post' === self::$call['tool'] && 'post' === $post->post_type ) ) ) {
+		if ( null === self::$call ) {
+			if ( 'future' === $old ) {
+				// Published with no call and not through the scheduler's hook: a plugin
+				// that publishes missed schedules calls wp_publish_post() itself.
+				self::check_without_call( $post, true );
+			}
+			return;
+		}
+		if ( isset( self::$call['approved'][ (int) $post->ID ] ) || ( 'create_post' === self::$call['tool'] && 'post' === $post->post_type ) ) {
 			self::$call['live'] = true;
+		}
+		if ( ! in_array( (string) $post->post_type, self::NOT_CHECKED_TYPES, true ) ) {
+			self::$call['went'][ (int) $post->ID ] = true;
 		}
 	}
 

@@ -24,11 +24,16 @@ final class IATO_MCP_Connections_Admin {
 	private const SAVE   = 'iato_mcp_connection_save';
 	private const PAUSE  = 'iato_mcp_connection_pause';
 	private const RESUME = 'iato_mcp_connection_resume';
+	private const SCAN   = 'iato_mcp_link_scan';
+
+	/** Published posts read per request of the domain scan. */
+	private const SCAN_BATCH = 25;
 
 	public static function init(): void {
 		add_action( 'admin_post_' . self::SAVE, [ self::class, 'handle_save' ] );
 		add_action( 'admin_post_' . self::PAUSE, [ self::class, 'handle_pause' ] );
 		add_action( 'admin_post_' . self::RESUME, [ self::class, 'handle_resume' ] );
+		add_action( 'wp_ajax_' . self::SCAN, [ self::class, 'handle_scan' ] );
 	}
 
 	/** @param array<string,string> $args Such as `connection`, for one connection's page. */
@@ -118,10 +123,14 @@ final class IATO_MCP_Connections_Admin {
 	 * The tool list belongs to the preset the form was shown with. When another one was
 	 * picked, that list says nothing about it, so the new preset starts with its own.
 	 *
-	 * @param array $post Unslashed: preset, shown_preset, tools[], meta_keys (text), daily_limit.
-	 * @return array{policy:array,refused_keys:string[]}
+	 * @param array      $post    Unslashed: preset, shown_preset, tools[], meta_keys (text),
+	 *                            daily_limit, and (1.25.0) link_mode, domains (text),
+	 *                            domains_found[], notify_email.
+	 * @param array|null $current The stored policy, whose link check and email are kept
+	 *                            when the form has no such fields.
+	 * @return array{policy:array,refused_keys:string[],refused_domains:string[],bad_email:bool}
 	 */
-	public static function policy_from_form( array $post ): array {
+	public static function policy_from_form( array $post, ?array $current = null ): array {
 		$text   = static fn( string $name ): string => is_string( $post[ $name ] ?? null ) ? $post[ $name ] : '';
 		$preset = $text( 'preset' );
 		if ( ! in_array( $preset, IATO_MCP_Connection_Policy::PRESETS, true ) ) {
@@ -149,10 +158,41 @@ final class IATO_MCP_Connections_Admin {
 				}
 			}
 		}
-		$limit = $text( 'daily_limit' );
+		$limit  = $text( 'daily_limit' );
+		$policy = IATO_MCP_Connection_Policy::make( $preset, $tools, $keys, is_numeric( $limit ) ? (int) $limit : null );
+
+		$refused_domains = [];
+		$bad_email       = false;
+		$too_many        = false;
+		if ( array_key_exists( 'link_mode', $post ) ) {
+			$domains = [];
+			// One per line (or comma). A line with spaces inside is refused whole: split on
+			// spaces, "not a domain" would approve three one-word hosts.
+			foreach ( array_merge( preg_split( '/[\r\n,]+/', $text( 'domains' ) ) ?: [], array_filter( (array) ( $post['domains_found'] ?? [] ), 'is_string' ) ) as $entry ) {
+				$entry = trim( $entry );
+				if ( '' === $entry ) {
+					continue;
+				}
+				$host = IATO_MCP_Link_Check::normalize_entry( $entry );
+				if ( null === $host ) {
+					$refused_domains[] = $entry;
+				} else {
+					$domains[ $host ] = $entry;
+				}
+			}
+			$email     = trim( $text( 'notify_email' ) );
+			$bad_email = '' !== $email && false === is_email( $email );
+			$too_many  = count( $domains ) > IATO_MCP_Link_Check::MAX_DOMAINS;
+			$policy    = IATO_MCP_Connection_Policy::with_notices( $policy, $text( 'link_mode' ), array_values( $domains ), $bad_email ? ( null === $current ? '' : IATO_MCP_Connection_Policy::notify_address( $current ) ) : $email );
+		} elseif ( null !== $current ) {
+			$policy = IATO_MCP_Connection_Policy::with_notices( $policy, IATO_MCP_Connection_Policy::link_mode( $current ), IATO_MCP_Connection_Policy::approved_domains( $current ), IATO_MCP_Connection_Policy::notify_address( $current ) );
+		}
 		return [
-			'policy'       => IATO_MCP_Connection_Policy::make( $preset, $tools, $keys, is_numeric( $limit ) ? (int) $limit : null ),
-			'refused_keys' => $refused,
+			'policy'           => $policy,
+			'refused_keys'     => $refused,
+			'refused_domains'  => $refused_domains,
+			'bad_email'        => $bad_email,
+			'too_many_domains' => $too_many,
 		];
 	}
 
@@ -190,7 +230,7 @@ final class IATO_MCP_Connections_Admin {
 	public static function handle_save(): void {
 		$connection = self::checked( self::SAVE );
 		// phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- checked() above; policy_from_form() keeps only names and numbers it knows.
-		$asked = self::policy_from_form( wp_unslash( $_POST ) );
+		$asked = self::policy_from_form( wp_unslash( $_POST ), $connection['policy'] );
 		$admin = (int) get_current_user_id();
 		$saved = null === $connection['row']
 			? IATO_MCP_Connections::create( $connection['key'], $connection['kind'], $connection['user_id'], $asked['policy'], $admin )
@@ -210,6 +250,20 @@ final class IATO_MCP_Connections_Admin {
 				implode( ', ', array_map( 'sanitize_text_field', $asked['refused_keys'] ) )
 			);
 		}
+		if ( [] !== $asked['refused_domains'] ) {
+			$message .= ' ' . sprintf(
+				/* translators: %s: entries, separated by commas */
+				__( 'These approved domains were left out, because they are not domain names: %s.', 'iato-mcp' ),
+				implode( ', ', array_map( 'sanitize_text_field', array_slice( $asked['refused_domains'], 0, 20 ) ) )
+			);
+		}
+		if ( $asked['bad_email'] ) {
+			$message .= ' ' . __( 'The email address was not changed, because the one entered is not a valid address.', 'iato-mcp' );
+		}
+		if ( $asked['too_many_domains'] ) {
+			/* translators: %d: the largest number of approved domains */
+			$message .= ' ' . sprintf( __( 'Only the first %d approved domains were kept.', 'iato-mcp' ), IATO_MCP_Link_Check::MAX_DOMAINS );
+		}
 		self::finish( $message, true, $connection['key'] );
 	}
 
@@ -219,6 +273,56 @@ final class IATO_MCP_Connections_Admin {
 
 	public static function handle_resume(): void {
 		self::set_paused( self::RESUME, null, __( 'The connection works again.', 'iato-mcp' ) );
+	}
+
+	/**
+	 * admin-ajax: one batch of the scan for the domains published posts link to. Reads
+	 * the posts with the link check's own collector, so what it lists is what the check
+	 * would stop.
+	 */
+	public static function handle_scan(): void {
+		check_ajax_referer( self::SCAN );
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( [ 'message' => __( 'Unauthorized.', 'iato-mcp' ) ], 403 );
+		}
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- check_ajax_referer() above.
+		$after = isset( $_POST['after'] ) ? absint( wp_unslash( $_POST['after'] ) ) : 0;
+		wp_send_json_success( self::scan( $after, self::SCAN_BATCH ) );
+	}
+
+	/**
+	 * @return array{hosts:array<string,int>,unreadable:int,scanned:int,next:int} next is 0 when done.
+	 */
+	public static function scan( int $after, int $limit ): array {
+		$types = array_values( array_diff( get_post_types( [ 'public' => true ] ), [ 'attachment' ] ) );
+		$ids   = IATO_MCP_Connection_Store::instance()->published_ids( $after, $limit, $types );
+		$hosts = [];
+		$bad   = 0;
+		foreach ( $ids as $id ) {
+			$seen = [];
+			try {
+				$found = IATO_MCP_Link_Check::collect_post( $id );
+			} catch ( \Throwable $e ) {
+				++$bad;
+				continue;
+			}
+			foreach ( $found as $a ) {
+				if ( 'outside' === $a['kind'] ) {
+					$seen[ $a['host'] ] = true;
+				} elseif ( 'unreadable' === $a['kind'] ) {
+					++$bad;
+				}
+			}
+			foreach ( array_keys( $seen ) as $host ) {
+				$hosts[ $host ] = ( $hosts[ $host ] ?? 0 ) + 1;
+			}
+		}
+		return [
+			'hosts'      => $hosts,
+			'unreadable' => $bad,
+			'scanned'    => count( $ids ),
+			'next'       => count( $ids ) < $limit ? 0 : (int) end( $ids ),
+		];
 	}
 
 	private static function set_paused( string $action, ?string $at, string $done ): void {
@@ -618,10 +722,11 @@ final class IATO_MCP_Connections_Admin {
 			}
 			echo '</p>';
 		} elseif ( 'application_password' === $c['kind'] ) {
-			$contained = null !== $c['policy'] && IATO_MCP_Connection_Policy::FULL !== $c['policy']['preset'];
+			// IATO_MCP_Connections::is_contained(), for the policy shown.
+			$contained = null !== $c['policy'] && ( IATO_MCP_Connection_Policy::FULL !== $c['policy']['preset'] || IATO_MCP_Link_Check::OFF !== IATO_MCP_Connection_Policy::link_mode( $c['policy'] ) );
 			echo '<p class="iato-hint">' . ( $contained
-				? esc_html__( 'This password works with IATO MCP only. WordPress\'s own REST API and XML-RPC refuse it while it has limits.', 'iato-mcp' )
-				: esc_html__( 'This password also works on WordPress\'s own REST API and XML-RPC, where only its WordPress user\'s role limits it. With any preset other than Full access, it works with IATO MCP only.', 'iato-mcp' ) ) . '</p>';
+				? esc_html__( 'This password works with IATO MCP only. WordPress\'s own REST API and XML-RPC refuse it while it has limits or the link check is on.', 'iato-mcp' )
+				: esc_html__( 'This password also works on WordPress\'s own REST API and XML-RPC, where only its WordPress user\'s role limits it. With any preset other than Full access, or with the link check on, it works with IATO MCP only.', 'iato-mcp' ) ) . '</p>';
 		}
 	}
 
@@ -738,8 +843,86 @@ final class IATO_MCP_Connections_Admin {
 			</div>
 			</div>
 
+			<?php self::render_links( $policy ); ?>
+
 			<div class="iato-submit"><?php submit_button( __( 'Save permissions', 'iato-mcp' ), 'primary', 'submit', false ); ?></div>
 		</form>
+		<?php
+	}
+
+	/** 1.25.0: the link check and the email address. Kept when the preset changes. */
+	private static function render_links( array $policy ): void {
+		$mode    = IATO_MCP_Connection_Policy::link_mode( $policy );
+		$domains = IATO_MCP_Connection_Policy::approved_domains( $policy );
+		$modes   = [
+			IATO_MCP_Link_Check::OFF    => [ __( 'Off', 'iato-mcp' ), __( 'Posts are published whatever they link to.', 'iato-mcp' ) ],
+			IATO_MCP_Link_Check::NOTIFY => [ __( 'Notify', 'iato-mcp' ), __( 'Publish, and email the addresses that are not approved. Suits an agent whose sources change often, such as one writing news.', 'iato-mcp' ) ],
+			IATO_MCP_Link_Check::HOLD   => [ __( 'Hold', 'iato-mcp' ), __( 'Keep the post as a draft, and email the addresses with a link to review it. Suits an agent with a fixed list of sources.', 'iato-mcp' ) ],
+		];
+		$failed  = IATO_MCP_Connection_Notices::last_failure();
+		?>
+		<div class="iato-card" id="iato-links">
+			<div class="iato-card-header"><div class="iato-card-title"><span class="dashicons dashicons-admin-links"></span><h2><?php esc_html_e( 'Links and email', 'iato-mcp' ); ?></h2></div></div>
+			<p class="iato-card-desc"><?php esc_html_e( 'When this connection publishes a post, every outside address in it is checked against the approved domains: links, images, embeds, forms, styles, Elementor data, structured data and addresses written in the text. Relative links and this site\'s own addresses always pass. Edits to posts that are already live are not checked, and neither are links that a shortcode or another plugin adds when the page is displayed.', 'iato-mcp' ); ?></p>
+			<fieldset>
+				<legend class="screen-reader-text"><?php esc_html_e( 'Link check', 'iato-mcp' ); ?></legend>
+				<?php foreach ( $modes as $slug => [ $label, $description ] ) : ?>
+					<p>
+						<label>
+							<input type="radio" name="link_mode" value="<?php echo esc_attr( $slug ); ?>" <?php checked( $slug, $mode ); ?> />
+							<strong><?php echo esc_html( $label ); ?></strong>
+						</label>
+						<br /><span class="iato-hint" style="display:inline-block;margin:2px 0 0 24px;"><?php echo esc_html( $description ); ?></span>
+					</p>
+				<?php endforeach; ?>
+			</fieldset>
+			<?php if ( ! IATO_MCP_Connection_Policy::can_publish( $policy['preset'] ) ) : ?>
+				<p class="iato-hint"><?php esc_html_e( 'This preset cannot publish, so the link check has nothing to do until the connection may.', 'iato-mcp' ); ?></p>
+			<?php endif; ?>
+			<div class="iato-field-row">
+				<label class="iato-label" for="iato-domains"><?php esc_html_e( 'Approved domains', 'iato-mcp' ); ?></label>
+				<div class="iato-field-value">
+					<textarea class="large-text code" id="iato-domains" name="domains" rows="5" spellcheck="false"><?php echo esc_textarea( implode( "\n", $domains ) ); ?></textarea>
+					<p class="iato-hint"><?php esc_html_e( 'One per line. example.com allows that name exactly, and not www.example.com. *.example.com allows every subdomain of example.com, and not example.com itself.', 'iato-mcp' ); ?></p>
+					<p>
+						<button type="button" class="button" id="iato-link-scan" data-nonce="<?php echo esc_attr( wp_create_nonce( self::SCAN ) ); ?>" data-url="<?php echo esc_url( admin_url( 'admin-ajax.php' ) ); ?>"><?php esc_html_e( 'Find the domains published posts link to', 'iato-mcp' ); ?></button>
+						<span class="iato-hint" id="iato-link-scan-status" role="status"></span>
+					</p>
+					<div id="iato-link-scan-results" hidden>
+						<p class="iato-hint"><?php esc_html_e( 'Tick the domains to approve, then save. Nothing is approved unless you tick it.', 'iato-mcp' ); ?></p>
+						<table class="iato-table">
+							<thead><tr><th><?php esc_html_e( 'Approve', 'iato-mcp' ); ?></th><th><?php esc_html_e( 'Domain', 'iato-mcp' ); ?></th><th><?php esc_html_e( 'Published posts linking to it', 'iato-mcp' ); ?></th></tr></thead>
+							<tbody></tbody>
+						</table>
+					</div>
+				</div>
+			</div>
+			<div class="iato-field-row">
+				<label class="iato-label" for="iato-notify-email"><?php esc_html_e( 'Email', 'iato-mcp' ); ?></label>
+				<div class="iato-field-value">
+					<input type="email" class="regular-text" id="iato-notify-email" name="notify_email" value="<?php echo esc_attr( IATO_MCP_Connection_Policy::notify_address( $policy ) ); ?>" />
+					<p class="iato-hint">
+						<?php
+						echo esc_html(
+							sprintf(
+								/* translators: %s: the site's administration email address */
+								__( 'Gets an email when this connection publishes a post, when the link check finds addresses that are not approved, on its first refused call each day, and, for an OAuth connection, 14 days before it ends. Leave it empty for none, except that the link check then writes to the site\'s administration email (%s).', 'iato-mcp' ),
+								(string) get_option( 'admin_email', '' )
+							)
+						);
+						?>
+					</p>
+				</div>
+			</div>
+			<?php if ( '' !== $failed ) : ?>
+				<div class="notice notice-warning inline"><p>
+					<?php
+					/* translators: %s: date and time */
+					echo esc_html( sprintf( __( 'An email from IATO MCP could not be sent on %s. Check that this site can send email.', 'iato-mcp' ), IATO_MCP_OAuth::format_local( $failed ) ) );
+					?>
+				</p></div>
+			<?php endif; ?>
+		</div>
 		<?php
 	}
 
@@ -836,6 +1019,75 @@ final class IATO_MCP_Connections_Admin {
 			radio.addEventListener('change', update);
 		});
 		update();
+	}
+
+	// The domains published posts link to, read in batches. Nothing is ticked.
+	var scan = document.getElementById('iato-link-scan');
+	if (scan) {
+		var status = document.getElementById('iato-link-scan-status');
+		var results = document.getElementById('iato-link-scan-results');
+		var body = results.querySelector('tbody');
+		var approved = function() {
+			return document.getElementById('iato-domains').value.split(/[\s,]+/).map(function(d) { return d.trim().toLowerCase(); }).filter(Boolean);
+		};
+		var covered = function(host, list) {
+			return list.some(function(d) { return d === host || (d.indexOf('*.') === 0 && host.slice(-(d.length - 1)) === d.slice(1)); });
+		};
+		scan.addEventListener('click', function() {
+			var counts = {}, scanned = 0, unreadable = 0;
+			scan.disabled = true;
+			body.textContent = '';
+			results.hidden = true;
+			var step = function(after) {
+				var data = new FormData();
+				data.append('action', 'iato_mcp_link_scan');
+				data.append('_ajax_nonce', scan.dataset.nonce);
+				data.append('after', String(after));
+				fetch(scan.dataset.url, { method: 'POST', body: data, credentials: 'same-origin' })
+					.then(function(r) { return r.json(); })
+					.then(function(r) {
+						if (!r || !r.success) { throw new Error('refused'); }
+						scanned += r.data.scanned;
+						unreadable += r.data.unreadable;
+						Object.keys(r.data.hosts).forEach(function(h) { counts[h] = (counts[h] || 0) + r.data.hosts[h]; });
+						status.textContent = 'Read ' + scanned + ' published posts…';
+						if (r.data.next) { step(r.data.next); } else { done(); }
+					})
+					.catch(function() {
+						status.textContent = 'The scan stopped with an error after ' + scanned + ' posts.';
+						scan.disabled = false;
+					});
+			};
+			var done = function() {
+				var list = approved();
+				var hosts = Object.keys(counts).sort(function(a, b) { return counts[b] - counts[a] || (a < b ? -1 : 1); });
+				hosts.forEach(function(h) {
+					var row = document.createElement('tr');
+					var tick = document.createElement('td');
+					var box = document.createElement('input');
+					box.type = 'checkbox';
+					box.name = 'domains_found[]';
+					box.value = h;
+					var already = covered(h, list);
+					box.disabled = already;
+					box.setAttribute('aria-label', h);
+					tick.appendChild(box);
+					var name = document.createElement('td');
+					var code = document.createElement('code');
+					code.textContent = h;
+					name.appendChild(code);
+					if (already) { name.appendChild(document.createTextNode(' (approved)')); }
+					var n = document.createElement('td');
+					n.textContent = String(counts[h]);
+					row.appendChild(tick); row.appendChild(name); row.appendChild(n);
+					body.appendChild(row);
+				});
+				status.textContent = 'Read ' + scanned + ' published posts: ' + hosts.length + ' outside domains' + (unreadable ? ', and ' + unreadable + ' addresses that cannot be read' : '') + '.';
+				results.hidden = hosts.length === 0;
+				scan.disabled = false;
+			};
+			step(0);
+		});
 	}
 })();
 JS;

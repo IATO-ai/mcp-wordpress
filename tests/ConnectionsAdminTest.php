@@ -54,6 +54,58 @@ final class ConnectionsAdminTest extends TestCase {
 		$this->assertSame( 1, self::form( [ 'preset' => 'publish_and_lock', 'shown_preset' => 'publish_and_lock', 'daily_limit' => 'lots' ] )['policy']['daily_limit'] );
 	}
 
+	public function test_the_link_check_and_the_email_address(): void {
+		$asked = self::form( [
+			'preset'        => 'publish_and_lock',
+			'shown_preset'  => 'publish_and_lock',
+			'link_mode'     => 'hold',
+			'domains'       => "News.Example.org, https://cdn.example.net/x.png\n  *.example.com \t\nbad..host\nnot a domain\n\nevil[.]example",
+			'domains_found' => [ 'found.example', [ 'not', 'a', 'string' ] ],
+			'notify_email'  => ' owner@example.com ',
+		] );
+		$this->assertSame( [ 'mode' => 'hold', 'domains' => [ '*.example.com', 'cdn.example.net', 'evil.example', 'found.example', 'news.example.org' ] ], $asked['policy']['links'] );
+		$this->assertSame( 'owner@example.com', $asked['policy']['notify'] );
+		$this->assertSame( [ 'bad..host', 'not a domain' ], $asked['refused_domains'], 'the administrator is told which were left out; a line with spaces is one entry' );
+		$this->assertFalse( $asked['bad_email'] );
+		$this->assertFalse( $asked['too_many_domains'] );
+		$many = implode( "\n", array_map( static fn( int $i ): string => "host$i.example", range( 1, IATO_MCP_Link_Check::MAX_DOMAINS ) ) );
+		$this->assertFalse( self::form( [ 'preset' => 'full', 'link_mode' => 'hold', 'domains' => $many . "\nHOST1.example" ] )['too_many_domains'], 'the same host twice is one' );
+		$this->assertTrue( self::form( [ 'preset' => 'full', 'link_mode' => 'hold', 'domains' => $many . "\nmore.example" ] )['too_many_domains'] );
+		$this->assertSame( $asked['policy'], IATO_MCP_Connection_Policy::parse( IATO_MCP_Connection_Policy::encode( $asked['policy'] ) ) );
+
+		$bad = self::form( [ 'preset' => 'full', 'shown_preset' => 'full', 'tools' => IATO_MCP_Connection_Policy::known_tools(), 'link_mode' => 'off', 'domains' => '', 'notify_email' => 'nobody' ] );
+		$this->assertTrue( $bad['bad_email'] );
+		$this->assertSame( IATO_MCP_Connection_Policy::make( 'full' ), $bad['policy'], 'nothing stored for what is not used' );
+		$current = IATO_MCP_Connection_Policy::with_notices( IATO_MCP_Connection_Policy::make( 'full' ), 'off', [], 'owner@example.com' );
+		$kept    = IATO_MCP_Connections_Admin::policy_from_form( [ 'preset' => 'full', 'shown_preset' => 'full', 'link_mode' => 'off', 'domains' => '', 'notify_email' => 'owner@example' ], $current );
+		$this->assertTrue( $kept['bad_email'] );
+		$this->assertSame( 'owner@example.com', $kept['policy']['notify'], 'a mistyped address leaves the stored one' );
+		$this->assertSame( 'off', self::form( [ 'preset' => 'full', 'shown_preset' => 'full', 'link_mode' => 'block' ] )['policy']['links']['mode'] ?? 'off', 'an unknown mode is off' );
+	}
+
+	public function test_a_form_without_the_link_fields_keeps_the_stored_ones(): void {
+		$current = IATO_MCP_Connection_Policy::with_notices( IATO_MCP_Connection_Policy::make( 'drafts_only' ), 'notify', [ 'a.example' ], 'owner@example.com' );
+		$kept    = IATO_MCP_Connections_Admin::policy_from_form( [ 'preset' => 'publish_and_lock', 'shown_preset' => 'drafts_only' ], $current )['policy'];
+		$this->assertSame( [ 'publish_and_lock', 'notify', [ 'a.example' ], 'owner@example.com' ], [ $kept['preset'], $kept['links']['mode'], $kept['links']['domains'], $kept['notify'] ] );
+		$this->assertArrayNotHasKey( 'links', self::form( [ 'preset' => 'drafts_only', 'shown_preset' => 'drafts_only' ] )['policy'], 'a new connection starts without' );
+	}
+
+	public function test_the_scan_counts_the_posts_that_link_to_each_domain(): void {
+		require_once __DIR__ . '/stubs-link-check.php';
+		$store            = IATO_Test_Connection_Store::install( false );
+		$store->published = [ 3, 5, 7, 9 ];
+		IATO_MCP_Link_Check::set_own_hosts( [ 'site.test' ] );
+		IATO_Test_Link_WP::$posts = [
+			3 => (object) [ 'ID' => 3, 'post_content' => '<a href="https://a.example/1">x</a> <a href="https://a.example/2">y</a> <img src="//b.example/i.png">', 'post_excerpt' => '' ],
+			5 => (object) [ 'ID' => 5, 'post_content' => '<a href="https://a.example/">x</a> <a href="/about/">own</a> <a href="https://site.test/">own</a>', 'post_excerpt' => '' ],
+			7 => (object) [ 'ID' => 7, 'post_content' => '<a href="javascript:alert(1)">x</a>', 'post_excerpt' => '' ],
+			9 => (object) [ 'ID' => 9, 'post_content' => '', 'post_excerpt' => '' ],
+		];
+		$first = IATO_MCP_Connections_Admin::scan( 0, 3 );
+		$this->assertSame( [ 'hosts' => [ 'a.example' => 2, 'b.example' => 1 ], 'unreadable' => 1, 'scanned' => 3, 'next' => 7 ], $first, 'a domain counts once per post' );
+		$this->assertSame( [ 'hosts' => [], 'unreadable' => 0, 'scanned' => 1, 'next' => 0 ], IATO_MCP_Connections_Admin::scan( 7, 3 ), 'the last batch says there is no next' );
+	}
+
 	public function test_the_warning_before_a_connection_ends(): void {
 		$now = 1800000000;
 		$day = 86400;

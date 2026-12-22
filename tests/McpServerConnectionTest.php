@@ -124,6 +124,42 @@ final class McpServerConnectionTest extends TestCase {
 		$this->assertSame( 1, $this->store->rows['oauth:a']['publish_count'], 'the post may be live' );
 	}
 
+	public function test_a_post_kept_as_a_draft_answers_with_what_the_handler_did(): void {
+		require_once __DIR__ . '/stubs-connection-notices.php';
+		$mail = [];
+		IATO_MCP_Connection_Notices::set_mailer( static function ( array $m ) use ( &$mail ): bool {
+			$mail[] = $m;
+			return true;
+		} );
+		IATO_MCP_Link_Check::set_own_hosts( [ 'site.test' ] );
+		IATO_Test_OAuth_Store::install();
+		IATO_Test_Abilities_State::$options['admin_email'] = 'admin@site.test';
+		$this->register( 'create_post', static function (): array {
+			$id = IATO_Test_Notices_WP::save( [ 'post_status' => 'publish', 'post_content' => '<p><iframe src="https://evil.example/"></iframe></p>' ] )['id'];
+			return IATO_MCP_Server::ok( [ 'id' => $id, 'status' => 'publish', 'change_receipt' => [ 'change_id' => 'c1' ] ] );
+		} );
+		foreach ( [ 'full', 'publish_and_lock' ] as $preset ) {
+			$this->store->connect( 'oauth:a', 'oauth', 1, IATO_MCP_Connection_Policy::with_notices( IATO_MCP_Connection_Policy::make( $preset ), 'hold', [], '' ) );
+			[ $error, $body ] = self::call( 'create_post', [ 'status' => 'publish' ] );
+			$this->assertTrue( $error, $preset );
+			$this->assertSame( [ 'connection_link_held', 'unapproved_links', [ 'evil.example' ], 'draft' ], [ $body['error'], $body['reason'], $body['unapproved'], $body['post_status'] ], $preset );
+			$this->assertSame( 'c1', $body['result']['change_receipt']['change_id'], "$preset: the receipt, so the agent can roll it back" );
+			$this->assertSame( $preset, $body['preset'], "$preset: named, as on every refusal" );
+			$this->assertStringContainsString( 'An administrator can approve more domains for this connection in WordPress, under Settings > IATO MCP > Connections.', $body['message'], $preset );
+			$this->assertStringNotContainsString( 'This connection is set to', $body['message'], 'the preset is not what holds it' );
+			$this->assertSame( 'draft', IATO_Test_Roles::$posts[ $body['target_id'] ]['post_status'] );
+			$this->assertSame( 'connection_link_held', end( $this->store->refusals )['code'], 'in the connection\'s log' );
+		}
+		IATO_MCP_Connection_Notices::send_queued();
+		$this->assertSame( [ 'held', 'held' ], array_column( $mail, 'event' ) );
+
+		// The same call with the link approved publishes.
+		$this->store->connect( 'oauth:a', 'oauth', 1, IATO_MCP_Connection_Policy::with_notices( IATO_MCP_Connection_Policy::make( 'full' ), 'hold', [ 'evil.example' ], '' ) );
+		[ $error, $body ] = self::call( 'create_post', [ 'status' => 'publish' ] );
+		$this->assertFalse( $error );
+		$this->assertSame( 'publish', IATO_Test_Roles::$posts[ $body['id'] ]['post_status'] );
+	}
+
 	public function test_full_access_calls_are_answered_as_before(): void {
 		$this->connect( 'full' );
 		$this->assertSame( [ false, [ 'ran' => 'get_post' ] ], self::call( 'get_post', [ 'id' => 12 ] ) );

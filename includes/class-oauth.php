@@ -752,6 +752,12 @@ class IATO_MCP_OAuth {
 		$label    = (string) ( $params['label'] ?? '' );
 		$policy   = IATO_MCP_Connection_Policy::make( $preset );
 		$acting   = $acting > 0 ? $acting : $user_id;
+		// 1.25.0: approving again keeps the link check and the email address, which an
+		// administrator set for this application at this address. The preset is chosen anew.
+		$earlier = self::earlier_connection( (string) $params['client_id'], $label )['policy'];
+		if ( self::carries_notices( $earlier ) ) {
+			$policy = IATO_MCP_Connection_Policy::with_notices( $policy, IATO_MCP_Connection_Policy::link_mode( $earlier ), IATO_MCP_Connection_Policy::approved_domains( $earlier ), IATO_MCP_Connection_Policy::notify_address( $earlier ) );
+		}
 
 		if ( $acting !== $user_id && '' !== self::acting_user_problem( $acting, $user_id ) ) {
 			return self::error_redirect( $params['redirect_uri'], 'access_denied', 'the connection cannot act as the chosen user', $params['state'] );
@@ -1445,7 +1451,13 @@ CSS;
 					<legend><?php esc_html_e( 'What this connection may do', 'iato-mcp' ); ?></legend>
 					<p>
 						<?php
-						if ( $kept_earlier ) {
+						if ( $kept_earlier && self::carries_notices( $earlier_grant['policy'] ) ) {
+							printf(
+								/* translators: %s: name of a set of permissions, such as "Publish and lock" */
+								esc_html__( 'An earlier connection of this application at this address was set to %s, so this one starts on it too. Its preset, link check, approved domains and email address carry over: not its tools or limits, and not the posts it created.', 'iato-mcp' ),
+								'<strong>' . esc_html( IATO_MCP_Connection_Policy::preset_label( $starts_on ) ) . '</strong>'
+							);
+						} elseif ( $kept_earlier ) {
 							printf(
 								/* translators: %s: name of a set of permissions, such as "Publish and lock" */
 								esc_html__( 'An earlier connection of this application at this address was set to %s, so this one starts on it too. Only the preset carries over: not its tools or limits, and not the posts it created.', 'iato-mcp' ),
@@ -1457,6 +1469,9 @@ CSS;
 							esc_html_e( 'This is a new connection. It starts on Full access, so it can change and publish live pages. Choose Drafts only or Read only to limit it.', 'iato-mcp' );
 						} else {
 							esc_html_e( 'This is a new connection. It starts on Drafts only. Choose Full access if it should edit existing pages, menus and SEO.', 'iato-mcp' );
+						}
+						if ( false !== $earlier && ! $kept_earlier && self::carries_notices( $earlier_grant['policy'] ) ) {
+							echo ' ' . esc_html__( 'The link check, approved domains and email address of the earlier connection of this application at this address carry over.', 'iato-mcp' );
 						}
 						?>
 					</p>
@@ -1555,27 +1570,29 @@ CSS;
 	 * (1.24.0), for the consent screen. `preset` follows earlier_preset()'s rule: '' when
 	 * none is known, false when its settings are damaged or could not be read. `user_id` is
 	 * 0 when it is not known. The user is shown on the screen and never carried over.
+	 * `policy` is its parsed policy, or null (1.25.0): approve() carries its link check
+	 * and email address over.
 	 *
-	 * @return array{preset:string|false,user_id:int}
+	 * @return array{preset:string|false,user_id:int,policy:array|null}
 	 */
 	public static function earlier_connection( string $client_id, string $label ): array {
 		$grants   = IATO_MCP_OAuth_Store::instance();
 		$grant_id = $grants->latest_grant( $client_id, $label );
 		if ( false === $grant_id ) {
-			return [ 'preset' => false, 'user_id' => 0 ];
+			return [ 'preset' => false, 'user_id' => 0, 'policy' => null ];
 		}
 		if ( null === $grant_id ) {
-			return [ 'preset' => '', 'user_id' => 0 ];
+			return [ 'preset' => '', 'user_id' => 0, 'policy' => null ];
 		}
 		$grant   = $grants->find_grant( $grant_id );
 		$user_id = null !== $grant ? (int) $grant['user_id'] : 0;
 		$store   = IATO_MCP_Connection_Store::instance();
 		$row     = $store->find( IATO_MCP_Connections::key_for_grant( $grant_id ) );
 		if ( null === $row ) {
-			return [ 'preset' => $store->read_failed() ? false : '', 'user_id' => $user_id ];
+			return [ 'preset' => $store->read_failed() ? false : '', 'user_id' => $user_id, 'policy' => null ];
 		}
 		$policy = IATO_MCP_Connection_Policy::parse( (string) $row['policy'] );
-		return [ 'preset' => is_array( $policy ) ? $policy['preset'] : false, 'user_id' => $user_id ];
+		return [ 'preset' => is_array( $policy ) ? $policy['preset'] : false, 'user_id' => $user_id, 'policy' => is_array( $policy ) ? $policy : null ];
 	}
 
 	/**
@@ -1669,6 +1686,11 @@ CSS;
 			}
 		}
 		return $out;
+	}
+
+	/** Does the earlier connection have a link check or an email address, which carry over? (1.25.0) */
+	private static function carries_notices( ?array $policy ): bool {
+		return null !== $policy && ( IATO_MCP_Link_Check::OFF !== IATO_MCP_Connection_Policy::link_mode( $policy ) || [] !== IATO_MCP_Connection_Policy::approved_domains( $policy ) || '' !== IATO_MCP_Connection_Policy::notify_address( $policy ) );
 	}
 
 	/** The approval screen's text for acting_user_problem(). */

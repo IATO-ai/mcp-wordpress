@@ -4,7 +4,7 @@ Tags: mcp, ai, claude, elementor, seo
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.24.0
+Stable tag: 1.25.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -91,6 +91,7 @@ The plugin has 65 WordPress tools. 58 are on when you install it. The 7 page ass
 * Page caches are purged after each change. The response names any cache the plugin cannot reach, such as Cloudflare.
 * Each AI connection has its own permissions. An administrator can limit one to reading, to drafts, or to publishing posts it cannot change afterwards, and can pause it. The plugin checks this on every call, whatever the AI client or a prompt says.
 * Each OAuth connection gets its own expiring token, acts as the WordPress user chosen when it was approved (by default the administrator who approved it), and can be revoked on its own.
+* A connection can have a list of approved domains. When it publishes a post that links anywhere else, the plugin keeps the post as a draft, or publishes it and emails you the addresses.
 
 **With an [IATO account](https://iato.ai): 12 more tools, for administrators**
 
@@ -263,6 +264,26 @@ When an app connects again and its earlier connection at the same address was li
 
 This limits the damage a scheduled agent can do when a page it reads tricks it. It does not check whether what the agent writes is true.
 
+= Can I stop an agent from publishing links to sites I have not approved? =
+
+Yes. On the Connections tab, each connection has a list of approved domains and a link check:
+
+* **Off.** Posts are published whatever they link to. Every connection starts with this.
+* **Notify.** The post is published, and the addresses that are not approved are emailed. Suits an agent whose sources change often, such as one that writes news.
+* **Hold.** The post stays a draft, and the addresses are emailed with a link to review it. The connection cannot publish it while those links are in it. Suits an agent with a fixed list of sources.
+
+The check runs whenever the connection puts a post, page or template live, for example with `create_post`, `update_post` or a rollback. It reads the post as it is saved: links, images, embeds, forms, styles, Elementor data, structured data, and addresses written in the text. Relative links and the site's own addresses, with and without `www.`, always pass. `example.com` approves that name only, and `*.example.com` approves its subdomains, not `example.com` itself. An address the plugin cannot read, such as `javascript:`, counts as not approved. A scheduled post the connection created is checked again just before it goes live. Edits that leave a post published or private are not checked, and neither are links in menus or links that a shortcode or another plugin adds when the page is displayed.
+
+With the link check on, an Application Password with Full access works with IATO MCP only, as one with any other preset does, because WordPress's own REST API would publish without the check.
+
+"Find the domains published posts link to" lists the domains your published posts already use and how many posts link to each. Nothing is approved until you tick it.
+
+The plugin cannot know which pages an agent read. The approved list is the part it can enforce.
+
+= Which emails does a connection send? =
+
+Each connection can have an email address. It gets an email when the connection publishes a post or a post it scheduled goes live, when the link check finds addresses that are not approved, on the connection's first refused call each day, and 14 days before an OAuth connection ends. When the link check is on and the connection has no address, its emails go to the site's administration email. The emails name the post and the addresses, never the post's content, and write each dot in an address as `[.]` so that no mail program turns it into a link. They are sent with `wp_mail()` after the AI client has its answer.
+
 = How should I connect a scheduled agent? =
 
 Give Claude one connector to the site, a restricted one. Make a WordPress user for the agent, for example with the Author role. In Claude, add a custom connector at the plain address, such as `https://example.com/wp-json/iato-mcp/v1/message`. When you approve it, choose Drafts only or Publish and lock, and choose that user for it to act as. Give your scheduled tasks that connector. Its posts then show that user as author, and the role limits it as well as the preset. For your own full access, use a client that can send a fixed Authorization header, such as Claude Code or Cursor, with an Application Password, or work in wp-admin. That avoids two connectors to one site in Claude.
@@ -288,6 +309,15 @@ Images over about 3 KB are sent in pieces with `media_upload_start`, `media_uplo
 7. Page assets: page CSS and fonts, live preview links and page scripts waiting for approval, with buttons to remove or revoke them
 
 == Changelog ==
+
+= 1.25.0 =
+* New: Each connection has a list of approved domains and a link check: Off, Notify or Hold, under Settings > IATO MCP > Connections. When the connection puts a post live, the plugin reads the post as saved, including links, images, iframes and other embeds, forms, styles, Elementor data, structured data and addresses written in the text. Notify publishes and emails the addresses that are not approved. Hold keeps the post as a draft, emails the addresses with a link to review it, and answers the AI client with `connection_link_held`, which includes the change receipts. Relative links and the site's own addresses always pass, and an address that cannot be read counts as not approved. A scheduled post the connection created is checked again just before WordPress publishes it. Host names match exactly; `*.example.com` covers its subdomains only, so `example.com.attacker.net` is never approved. A dry run says when a post would be held.
+* New: "Find the domains published posts link to" on the Connections tab lists the domains your published posts link to, with how many posts link to each. Nothing is approved unless you tick it.
+* New: Each connection can have an email address. It gets an email when the connection publishes a post, when the link check finds addresses that are not approved, on the connection's first refused call each day, and 14 days before an OAuth connection ends. With the link check on and no address, those emails go to the site's administration email. Addresses in the emails are written with `[.]`, so that no mail program makes them links; the approved domains field accepts them written that way. The tab says when an email could not be sent.
+* New: The server instructions tell a connection with the link check on which domains it may link to.
+* Changed: Approving a client again keeps the earlier connection's link check, approved domains and email address. The preset is still chosen on the approval screen.
+* Changed: An Application Password with Full access and the link check on works with IATO MCP only. WordPress's own REST API and XML-RPC refuse it, as they refuse a password with any other preset.
+* Known limit: The check reads what is saved. Links that a shortcode or another plugin adds when the page is displayed are not seen, nor are links in menus, and edits that leave a post published or private are not checked.
 
 = 1.24.0 =
 * New: When you approve an OAuth connection, choose the WordPress user it acts as: yourself, as before, or a user who can edit posts and is not an administrator, such as an Author made for a scheduled agent. The user's role limits the connection as well as its permissions, its posts show that user as author, and its changes are recorded under that user. Other administrators and users who cannot edit posts are not offered.
@@ -401,26 +431,13 @@ Images over about 3 KB are sent in pieces with `media_upload_start`, `media_uplo
 * New: When Elementor's Site Settings has a saved favicon or logo, a change through `update_site_settings` or its rollback updates it too. Publishing Site Settings otherwise writes the old image back over the new one.
 * Fix: Rolling back `create_media` for the image used as the site icon or logo is now a conflict needing `force`, which deletes the image and clears the setting. It left the site pointing at an image that no longer existed.
 
-= 1.17.0 =
-* New: `create_elementor_template` creates a template the way Add New Template does: header, footer, single post and page, archive, search results, 404, popup, section, container or page. Theme Builder types need Elementor Pro. It builds a draft, fills it, sets its conditions and publishes last, so a failure on the way leaves nothing showing. A header or footer with conditions cannot be published empty, because it would replace the theme's with nothing. Administrators only.
-* New: `set_elementor_template_conditions` sets where a template shows, through Elementor Pro's own conditions manager, which rebuilds the cache that decides what renders. It returns before, after and `verified`, and warns when another published template may show on the same pages. The same conditions again rebuild the cache if it has gone stale. Administrators only.
-* New: `create_menu` creates a navigation menu, optionally in a theme location, and `assign_menu_location` puts a menu in a location or clears it. Rollback of `create_menu` deletes the menu and gives the location back; a menu that has items needs `force`, because deleting a menu deletes its items for good, and one given a location afterwards needs that change rolled back first.
-* New: `get_menus` lists every location the theme registers, with the menu in it (`locations`).
-* New: `resolve_url` says which Theme Builder header and footer a URL gets (`theme_locations`), by Elementor Pro's own rules applied to that URL. A page on Elementor Canvas gets neither, and says so (`hidden_by_page_template`). Another host gives null, and what it cannot judge goes under `not_evaluated`.
-* New: `list_elementor_templates` returns `conditions_revision`, for `if_revision`.
-* New: Server instructions describe the header and footer workflow, menus, and `elementor_header_footer`.
-* Fix: `resolve_url` and `get_post` with `include_shadowing` reported a header, footer, popup or section on Entire Site as what renders every page, so a request to edit a page could end up editing the site header. Only templates that replace a page's content count now.
-* Fix: `resolve_url` follows Elementor Pro's rules for the blog, archives, the front page and author archives. A blog archive template was reported as shadowing ordinary pages.
-* Fix: `resolve_url` decides what kind of page a URL is from WordPress's own rewrite rules and query, instead of guessing from its path. Later pages of the blog and of archives, pretty search URLs, custom taxonomies and plain-permalink query strings were read as not found or as the front page, and terms and authors that do not exist as archives. `route_type` gains `taxonomy_archive`, `date_archive`, `search_results` and `blog_home` for pages it called `404`.
-* Fix: A singular template is no longer reported as shadowing the blog index or a search.
-* Fix: `update_post` refuses to publish an empty header or footer that has display conditions, which would remove the theme's from those pages.
-* Fix: On a post with Elementor off, `update_post` no longer says a content edit will not reach visitors.
-* Fix: The result of Save Settings now appears next to the button. It appeared at the top of a long page, out of sight, and a failed save looked the same as a successful one.
-
 = Earlier releases =
-The changes in 1.16.0 and earlier are in [changelog.txt](https://plugins.trac.wordpress.org/browser/iato-mcp/trunk/changelog.txt).
+The changes in 1.17.0 and earlier are in [changelog.txt](https://plugins.trac.wordpress.org/browser/iato-mcp/trunk/changelog.txt).
 
 == Upgrade Notice ==
+
+= 1.25.0 =
+Adds a link check and emails for each AI connection, under Settings > IATO MCP > Connections. Both are off until you turn them on, so existing connections work as before.
 
 = 1.24.0 =
 An OAuth connection can now act as a WordPress user you choose when you approve it, such as an Author for a scheduled agent. Existing connections keep acting as the administrator who approved them.

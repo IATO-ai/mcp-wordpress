@@ -709,10 +709,33 @@ final class OAuthFlowTest extends TestCase {
 
 	public function test_the_consent_screen_names_the_earlier_connections_user(): void {
 		$client_id = $this->client();
-		$this->assertSame( [ 'preset' => '', 'user_id' => 0 ], IATO_MCP_OAuth::earlier_connection( $client_id, '' ) );
+		$this->assertSame( [ 'preset' => '', 'user_id' => 0, 'policy' => null ], IATO_MCP_OAuth::earlier_connection( $client_id, '' ) );
 		$this->approve_as( $client_id, 1, 5, 'publish_and_lock' );
-		$this->assertSame( [ 'preset' => 'publish_and_lock', 'user_id' => 5 ], IATO_MCP_OAuth::earlier_connection( $client_id, '' ) );
+		$earlier = IATO_MCP_OAuth::earlier_connection( $client_id, '' );
+		$this->assertSame( [ 'publish_and_lock', 5 ], [ $earlier['preset'], $earlier['user_id'] ] );
+		$this->assertSame( 'publish_and_lock', $earlier['policy']['preset'] );
 		$this->assertSame( 'publish_and_lock', IATO_MCP_OAuth::earlier_preset( $client_id, '' ) );
+	}
+
+	public function test_approving_again_keeps_the_link_check_and_email_address(): void {
+		$client_id = $this->client();
+		$first     = $this->approve_as( $client_id, 1, 5, 'publish_and_lock' );
+		$key       = IATO_MCP_Connections::key_for_grant( $this->store->row_for( $first['code'] )['grant_id'] );
+		$row       = $this->connections->find( $key );
+		$policy    = IATO_MCP_Connection_Policy::with_notices( IATO_MCP_Connection_Policy::parse( $row['policy'] ), IATO_MCP_Link_Check::HOLD, [ 'example.org', '*.example.net' ], 'owner@example.com' );
+		$this->connections->rows[ $key ]['policy'] = IATO_MCP_Connection_Policy::encode( $policy );
+
+		$second = $this->approve_as( $client_id, 1, 5, 'drafts_only' );
+		$new    = IATO_MCP_Connection_Policy::parse( $this->connections->find( IATO_MCP_Connections::key_for_grant( $this->store->row_for( $second['code'] )['grant_id'] ) )['policy'] );
+		$this->assertSame( 'drafts_only', $new['preset'], 'the preset is the one chosen now' );
+		$this->assertSame( IATO_MCP_Link_Check::HOLD, IATO_MCP_Connection_Policy::link_mode( $new ) );
+		$this->assertSame( [ '*.example.net', 'example.org' ], IATO_MCP_Connection_Policy::approved_domains( $new ) );
+		$this->assertSame( 'owner@example.com', IATO_MCP_Connection_Policy::notify_address( $new ) );
+
+		$other = $this->approve_as( $this->client(), 1, 5, 'drafts_only' );
+		$plain = IATO_MCP_Connection_Policy::parse( $this->connections->find( IATO_MCP_Connections::key_for_grant( $this->store->row_for( $other['code'] )['grant_id'] ) )['policy'] );
+		$this->assertArrayNotHasKey( 'links', $plain, 'another application starts without them' );
+		$this->assertArrayNotHasKey( 'notify', $plain );
 	}
 
 	// ── token endpoint: refresh_token ─────────────────────────────────────

@@ -39,6 +39,7 @@ wp_clear_scheduled_hook( 'iato_mcp_media_chunks_cleanup' );
 wp_clear_scheduled_hook( 'iato_mcp_connections_cleanup' );
 delete_option( 'iato_mcp_connections_seeded' );
 delete_option( 'iato_mcp_connections_seed_pending' );
+delete_option( 'iato_mcp_notice_status' ); // 1.25.0
 
 // Chunked uploads still in progress.
 $iato_mcp_uploads = wp_upload_dir( null, false );
