@@ -64,6 +64,11 @@ if ( ! function_exists( 'wp_parse_url' ) ) {
 		return parse_url( $url, $component );
 	}
 }
+if ( ! function_exists( 'is_email' ) ) {
+	function is_email( string $email ): string|false {
+		return false !== filter_var( $email, FILTER_VALIDATE_EMAIL ) ? $email : false;
+	}
+}
 if ( ! function_exists( 'check_admin_referer' ) ) {
 	function check_admin_referer( string $action = '', string $name = '_wpnonce' ): int {
 		return 1;
@@ -75,6 +80,13 @@ if ( ! function_exists( 'check_admin_referer' ) ) {
  * plain arrays shaped like the DB rows (string timestamps, int ids).
  */
 final class IATO_Test_OAuth_Store extends IATO_MCP_OAuth_Store {
+	/** 1.24.0: whether the grants table can record approved_by (can_record_approvers()). */
+	public bool $approvers_recordable = true;
+
+	public function can_record_approvers(): bool {
+		return $this->approvers_recordable;
+	}
+
 	/** @var array<string,array> client_id => row */
 	public array $clients = [];
 	/** @var array<string,array> grant_id => row */
@@ -160,6 +172,7 @@ final class IATO_Test_OAuth_Store extends IATO_MCP_OAuth_Store {
 			'grant_id'       => $row['grant_id'],
 			'client_id'      => $row['client_id'],
 			'user_id'        => (int) $row['user_id'],
+			'approved_by'    => (int) ( $row['approved_by'] ?? $row['user_id'] ),
 			'redirect_uri'   => $row['redirect_uri'] ?? null,
 			'label'          => $row['label'] ?? null,
 			'granted_at'     => $row['granted_at'],
@@ -213,15 +226,23 @@ final class IATO_Test_OAuth_Store extends IATO_MCP_OAuth_Store {
 	public function revoke_user_grants( int $user_id, string $at, string $reason = 'user_deleted' ): int {
 		$n = 0;
 		foreach ( $this->grants as &$g ) {
-			if ( $g['user_id'] === $user_id && null === $g['revoked_at'] ) {
+			if ( null !== $g['revoked_at'] ) {
+				continue;
+			}
+			if ( $g['user_id'] === $user_id ) {
 				$g['revoked_at']     = $at;
 				$g['revoked_reason'] = $reason;
+				++$n;
+			} elseif ( ( $g['approved_by'] ?? 0 ) === $user_id ) {
+				$g['revoked_at']     = $at;
+				$g['revoked_reason'] = 'approver_deleted';
 				++$n;
 			}
 		}
 		unset( $g );
 		foreach ( $this->tokens as &$t ) {
-			if ( $t['user_id'] === $user_id && null === $t['revoked_at'] ) {
+			$grant_revoked = $at === ( $this->grants[ $t['grant_id'] ]['revoked_at'] ?? null );
+			if ( null === $t['revoked_at'] && ( $t['user_id'] === $user_id || $grant_revoked ) ) {
 				$t['revoked_at'] = $at;
 			}
 		}
@@ -257,6 +278,7 @@ final class IATO_Test_OAuth_Store extends IATO_MCP_OAuth_Store {
 				$t['grant_revoked_at'] = $g['revoked_at'] ?? null;
 				$t['grant_granted_at'] = $g['granted_at'] ?? null;
 				$t['grant_label']      = $g['label'] ?? null;
+				$t['grant_approved_by'] = (int) ( $g['approved_by'] ?? 0 );
 				return $t;
 			}
 		}
@@ -322,6 +344,7 @@ final class IATO_Test_OAuth_Store extends IATO_MCP_OAuth_Store {
 						'client_id'    => $g['client_id'],
 						'client_name'  => $this->clients[ $g['client_id'] ]['client_name'] ?? '',
 						'user_id'      => $g['user_id'],
+						'approved_by'  => (int) ( $g['approved_by'] ?? $g['user_id'] ),
 						'redirect_uri' => (string) ( $g['redirect_uri'] ?? '' ),
 						'label'        => (string) ( $g['label'] ?? '' ),
 						'connected_at' => (string) $g['granted_at'],

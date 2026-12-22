@@ -66,9 +66,12 @@ IATO MCP works with any MCP-enabled AI client: Claude Desktop, Cursor, VS Code w
 
 Give Claude one connector to each site: a restricted one, for your scheduled agents.
 
-1. In Claude, add a custom connector at the plain address, `https://yoursite.com/wp-json/iato-mcp/v1/message` ([Option B](#option-b-add-custom-connector-oauth)).
-2. On the approval screen, choose **Drafts only** or **Publish and lock** instead of **Full access**, which the screen starts on for Claude ([Connection Permissions](#connection-permissions)).
-3. Give your scheduled tasks that connector.
+1. In WordPress, make a user for the agent, for example with the **Author** role.
+2. In Claude, add a custom connector at the plain address, `https://yoursite.com/wp-json/iato-mcp/v1/message` ([Option B](#option-b-add-custom-connector-oauth)).
+3. On the approval screen, choose **Drafts only** or **Publish and lock** instead of **Full access**, which the screen starts on for Claude ([Connection Permissions](#connection-permissions)), and choose the agent's user under **This connection will act as**.
+4. Give your scheduled tasks that connector.
+
+The agent's posts then show its user as author, and that user's role limits it as well as the preset.
 
 For your own full access, use a client that can send a fixed `Authorization` header, such as Claude Code or Cursor, with an Application Password ([Option C](#option-c-application-password)), or work in wp-admin. That avoids two connectors to one site in Claude.
 
@@ -96,13 +99,17 @@ The config looks like this:
 
 ### Option B: Add Custom Connector (OAuth)
 
-1. In Claude Desktop, go to **Settings → Integrations → Add Custom Connector**.
-2. Enter your site URL (e.g., `https://yoursite.com`).
-3. Claude Desktop discovers the MCP server automatically via OAuth metadata.
+1. In Claude (claude.ai or Claude Desktop), add a custom connector.
+2. Paste your MCP server URL, such as `https://yoursite.com/wp-json/iato-mcp/v1/message`, then choose **Continue**, then **Add**.
+3. Claude finds your site's sign-in through its OAuth metadata.
 4. Log in to your WordPress admin when prompted.
-5. On the authorization screen, choose what the connection may do, then approve it. For Claude and ChatGPT, the approval screen starts on **Full access**, so your AI can edit pages, menus and SEO right away. Choose **Drafts only** or **Read only** to limit it. Other apps start on **Drafts only** until you choose.
+5. On the authorization screen, choose what the connection may do and which WordPress user it acts as (it starts on you), then approve it. For Claude and ChatGPT, the approval screen starts on **Full access**, so your AI can edit pages, menus and SEO right away. Choose **Drafts only** or **Read only** to limit it. Other apps start on **Drafts only** until you choose.
 
-This method uses OAuth 2.1 with PKCE, so there is no key to copy. Each connection gets its own token (not the API key), acts as the administrator who approved it, and can be revoked on its own under **Settings → IATO MCP → Connections**. A connection stays valid for 180 days, then asks for approval again. Approving again makes a new connection. If the app's earlier connection at the same address was limited, the screen starts on that preset; otherwise it follows the rule above. The new connection cannot edit the drafts of the earlier one.
+This method uses OAuth 2.1 with PKCE, so there is no key to copy. Each connection gets its own token (not the API key), acts as the user chosen on the authorization screen, and can be revoked on its own under **Settings → IATO MCP → Connections**. A connection stays valid for 180 days, then asks for approval again. Approving again makes a new connection, acting as you unless you choose another user. If the app's earlier connection at the same address was limited, the screen starts on that preset; otherwise it follows the rule above. The new connection cannot edit the drafts of the earlier one.
+
+**The user a connection acts as** (1.24.0). The screen offers you and every user who can edit posts and is not an administrator. Everything the connection does runs as that user: the user's role limits it as well as its permissions, its posts show that user as author, and its changes are recorded under that user's name. The connection stops on its next request, with no fallback to another account, if that user is deleted, can no longer edit posts or is made an administrator, or if you are deleted or stop being an administrator. An administrator then approves it again. Connections approved before 1.24.0 act as the administrator who approved them.
+
+On a site with more than 200 users who can edit posts, the screen asks you to type the user instead: a user name or email address, or `#` and a user ID, such as `#42`.
 
 ### Option C: Application Password
 
@@ -203,7 +210,7 @@ This limits what a misled agent can do. It cannot tell whether a post is true, o
 
 ### Connected OAuth clients
 
-Every AI client that connected through OAuth (for example the Claude connector or Claude Code) is listed with the application name, the host it sends you back to, the administrator it acts as, when it connected and when it was last used. **Revoke** disconnects that one client; the others and the API key keep working. **Disconnect all** revokes every OAuth connection at once (the API key is not affected). Deleting or demoting the approving administrator also disconnects their clients. Connections made before version 1.13.0 hold the API key and are not listed; remove and re-add the connector in the AI client to move it to its own token.
+Every AI client that connected through OAuth (for example the Claude connector or Claude Code) is listed with the application name, the host it sends you back to, the WordPress user it acts as (and who approved it, when that is someone else), when it connected and when it was last used. **Revoke** disconnects that one client; the others and the API key keep working. **Disconnect all** revokes every OAuth connection at once (the API key is not affected). Deleting or demoting the approving administrator also disconnects their clients, and so does deleting a user a connection acts as, removing that user's ability to edit posts, or making that user an administrator. Connections made before version 1.13.0 hold the API key and are not listed; remove and re-add the connector in the AI client to move it to its own token.
 
 ### <img src="iato-icon.png" alt="" width="22" align="top" /> IATO Platform
 
@@ -1047,7 +1054,7 @@ You'll see this error when using bridge or sync tools without an IATO API key. G
 
 - Check that your API key hasn't been regenerated — if it has, update your AI client config.
 - Verify the `Authorization: Bearer <key>` header is being sent correctly.
-- If using OAuth, try disconnecting and reconnecting through the Custom Connector flow. A connection that was revoked, that expired (180 days), or whose approving administrator was deleted or demoted answers 401 until it is approved again.
+- If using OAuth, try disconnecting and reconnecting through the Custom Connector flow. A connection that was revoked, that expired (180 days), whose approving administrator was deleted or demoted, or whose user was deleted, can no longer edit posts or was made an administrator answers 401 until it is approved again.
 
 ### A call is refused with a code that starts with `connection_`
 

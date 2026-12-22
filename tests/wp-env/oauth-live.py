@@ -3,7 +3,9 @@
 Live OAuth checks for 1.13.0, driven by tests/wp-env/oauth-live.sh (env:
 BASE, KEY, PREFIX). Users: admin/password (wp-env default), oauth2admin/
 oauth2-pass (administrator, demoted and deleted during the run), oauthed/
-oauthed-pass (editor). Uses WP-CLI through wp-env for role changes and for
+oauthed-pass (editor); for 1.24.0's connections that act as another user,
+oauthagent and oauthagent2 (authors, the second deleted), oauthsub
+(subscriber) and oauth3admin/oauth3-pass (administrator, demoted and deleted). Uses WP-CLI through wp-env for role changes and for
 backdating rows. Exit code 1 if any check fails.
 """
 import base64, hashlib, json, os, re, secrets, subprocess, sys, threading, urllib.error, urllib.parse, urllib.request
@@ -52,8 +54,8 @@ def record(name, ok, detail):
 
 def wp(*args):
     """Run a WP-CLI command through wp-env; returns stdout without the wp-env chatter."""
-    r = subprocess.run(['npx', '@wordpress/env', 'run', 'cli', 'wp', *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    lines = [l for l in r.stdout.splitlines() if l and not l.startswith(('ℹ', '✔'))]
+    r = subprocess.run(['npx', '@wordpress/env', 'run', os.environ.get('WPENV_SVC', 'cli'), 'wp', *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    lines = [l.rstrip('\r') for l in r.stdout.splitlines() if l and not l.startswith(('ℹ', '✔'))]
     return '\n'.join(lines).strip()
 
 
@@ -113,8 +115,10 @@ def consent(op, url):
     return st, hd, raw, (nonce.group(1).decode() if nonce else '')
 
 
-def decide(op, url, nonce, decision):
-    st, hd, raw = http('POST', url, urllib.parse.urlencode({'_wpnonce': nonce, 'decision': decision, 'preset': 'full'}), opener=op)
+def decide(op, url, nonce, decision, extra=None):
+    fields = {'_wpnonce': nonce, 'decision': decision, 'preset': 'full'}
+    fields.update(extra or {})
+    st, hd, raw = http('POST', url, urllib.parse.urlencode(fields), opener=op)
     loc = hd.get('location', '')
     q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(loc).query)) if loc else {}
     return st, loc, q
@@ -128,12 +132,13 @@ def token(**fields):
         return st, {'_raw': raw[:300].decode(errors='replace')}
 
 
-def grant(op, client_id, redirect_uri=CB, state='s1'):
-    """Full flow as the logged-in admin `op`; returns dict with code/access/refresh."""
+def grant(op, client_id, redirect_uri=CB, state='s1', extra=None):
+    """Full flow as the logged-in admin `op`; returns dict with code/access/refresh.
+    `extra` adds form fields, such as acting_user (1.24.0)."""
     v, c = pkce()
     url = authorize_url(client_id, redirect_uri, c, state)
     st, hd, raw, nonce = consent(op, url)
-    st2, loc, q = decide(op, url, nonce, 'approve')
+    st2, loc, q = decide(op, url, nonce, 'approve', extra)
     st3, body = token(grant_type='authorization_code', code=q.get('code', ''), redirect_uri=redirect_uri, client_id=client_id, code_verifier=v, resource=RES)
     return {'consent_status': st, 'approve_status': st2, 'code': q.get('code'), 'token_status': st3, 'body': body,
             'access': body.get('access_token'), 'refresh': body.get('refresh_token'), 'verifier': v}
@@ -455,6 +460,113 @@ if second:
     record('deleted approver: 401', st == 401, (st, r))
     st, b = token(grant_type='refresh_token', refresh_token=gs2.get('refresh') or 'x', client_id=client_id)
     record('refresh after deletion: invalid_grant', st == 400 and b.get('error') == 'invalid_grant', b)
+
+# ── 10b. a connection that acts as another user (1.24.0) ────────────────
+print('# 10b. acting as another user')
+
+
+def uid(login_name):
+    return wp('user', 'get', login_name, '--field=ID')
+
+
+def grant_row(access):
+    return db(f"SELECT CONCAT(g.user_id, ':', g.approved_by, ':', IFNULL(g.revoked_reason, 'live')) FROM {PREFIX}iato_mcp_oauth_grants g JOIN {PREFIX}iato_mcp_oauth_tokens t ON t.grant_id = g.grant_id WHERE t.token_hash = '{sha(access)}'")
+
+
+def result_text(r):
+    try:
+        return json.loads(r['result']['content'][0]['text'])
+    except Exception:
+        return {}
+
+
+admin_id, agent_id, agent2_id, sub_id, third_id, ed_id = (uid(u) for u in ('admin', 'oauthagent', 'oauthagent2', 'oauthsub', 'oauth3admin', 'oauthed'))
+v, c = pkce()
+url = authorize_url(client_id, CB, c, 'act1')
+st, hd, raw, nonce = consent(admin, url)
+offered = re.findall(rb'<option value="(\d+)"', raw)
+offered = [o.decode() for o in offered]
+record('the approval screen offers a user to act as, the approver first', st == 200 and b'id="iato-acting-user"' in raw and offered[:1] == [admin_id], offered[:5])
+record('it offers the editor and the authors', all(i in offered for i in (ed_id, agent_id, agent2_id)), offered)
+record('it does not offer another administrator or a subscriber', third_id not in offered and sub_id not in offered, offered)
+record('the approver is labelled as you, others by role', re.search(rb'<option value="' + admin_id.encode() + rb'"[^>]*selected[^>]*>\s*[^<]*\(admin\), you', raw) is not None and re.search(rb'\(oauthagent\), Author', raw) is not None, None)
+grants_before = db(f"SELECT COUNT(*) FROM {PREFIX}iato_mcp_oauth_grants")
+for who, wid, code in (('another administrator', third_id, 'acting_user_administrator'), ('a subscriber', sub_id, 'acting_user_cannot_edit_posts'), ('nobody', '999999', 'acting_user_missing')):
+    st, loc, q = decide(admin, url, nonce, 'approve', {'acting_user': wid})
+    record(f'choosing {who} is refused on the screen (400, no redirect, no code)', st == 400 and not loc and 'code' not in q, (st, loc))
+    logged = db(f"SELECT COUNT(*) FROM {PREFIX}iato_mcp_call_log WHERE error_code = '{code}'")
+    record(f'and logged as {code}', int(logged or 0) >= 1, logged)
+st, hd, raw = http('POST', url, urllib.parse.urlencode({'_wpnonce': nonce, 'decision': 'approve', 'preset': 'drafts_only', 'acting_user': third_id}), opener=admin)
+record('the screen says why and keeps the preset chosen', st == 400 and b'auth-error' in raw and b'administrator' in raw and re.search(rb'value="drafts_only"\s+checked', raw) is not None, raw[:200])
+record('no grant was recorded for a refused choice', db(f"SELECT COUNT(*) FROM {PREFIX}iato_mcp_oauth_grants") == grants_before, None)
+
+ga = grant(admin, client_id, extra={'acting_user': agent_id})
+record('approving for the author: the token works', ga['token_status'] == 200 and call(ga['access'], 'get_site_info', {})[0] == 200, ga['body'])
+record('the grant acts as the author, approved by the administrator', grant_row(ga['access']) == f'{agent_id}:{admin_id}:live', grant_row(ga['access']))
+st, hd, r = call(ga['access'], 'create_post', {'title': 'oauth-live agent post', 'content': '<p>by the agent</p>', 'status': 'draft', 'post_type': 'post'})
+pid = result_text(r).get('id')
+record('create_post as the author', st == 200 and pid, (st, r))
+if pid:
+    record('the post is the author\'s', wp('post', 'get', str(pid), '--field=post_author') == agent_id, None)
+    actor = db(f"SELECT CONCAT(actor_user_id, ':', actor_kind) FROM {PREFIX}iato_change_receipts WHERE post_id = {int(pid)} AND field = 'create'")
+    record('the receipt names the author', actor == f'{agent_id}:oauth', actor)
+    wp('post', 'delete', str(pid), '--force')
+st, hd, r = call(ga['access'], 'get_site_settings', {})
+record('nothing of the administrator\'s: get_site_settings is refused', st == 200 and r.get('result', {}).get('isError') is True, r)
+st, hd, raw = http('GET', BASE + '/wp-admin/options-general.php?page=iato-mcp&tab=connections', opener=admin)
+page = raw.decode(errors='replace')
+record('the Connections tab names the author and who approved it', 'oauthagent' in page and 'approved by' in page, None)
+
+# The author can no longer edit posts: the refresh is refused first, then the token.
+wp('user', 'set-role', 'oauthagent', 'subscriber')
+st, b = token(grant_type='refresh_token', refresh_token=ga['refresh'], client_id=client_id, resource=RES)
+record('refresh after the author is demoted: invalid_grant naming the user it acts as', st == 400 and b.get('error') == 'invalid_grant' and 'acts as' in b.get('error_description', ''), b)
+st, hd, r = call(ga['access'], 'get_site_info', {})
+record('and the token: 401, no fallback to the approver', st == 401, (st, r))
+record('revoked as user_demoted', grant_row(ga['access']).endswith(':user_demoted'), grant_row(ga['access']))
+wp('user', 'set-role', 'oauthagent', 'author')
+record('restoring the role does not bring it back', call(ga['access'], 'get_site_info', {})[0] == 401, None)
+
+# The author is made an administrator: nobody approved a connection with those rights.
+gp = grant(admin, client_id, extra={'acting_user': agent_id})
+record('approved again for the author', gp['token_status'] == 200 and call(gp['access'], 'get_site_info', {})[0] == 200, gp['body'])
+wp('user', 'set-role', 'oauthagent', 'administrator')
+st, hd, r = call(gp['access'], 'get_site_settings', {})
+record('the author made an administrator: 401, not administrator rights', st == 401, (st, r))
+record('revoked as user_promoted', grant_row(gp['access']).endswith(':user_promoted'), grant_row(gp['access']))
+wp('user', 'set-role', 'oauthagent', 'author')
+
+third = login('oauth3admin', 'oauth3-pass')
+record('third admin cookie login', third is not None, None)
+if third:
+    # The approver stops being an administrator.
+    gt = grant(third, client_id, extra={'acting_user': agent_id})
+    record('the third admin approves for the author', gt['token_status'] == 200 and grant_row(gt['access']) == f'{agent_id}:{third_id}:live', (gt['body'], grant_row(gt['access']) if gt.get('access') else None))
+    wp('user', 'set-role', 'oauth3admin', 'editor')
+    st, hd, r = call(gt['access'], 'get_site_info', {})
+    record('approver demoted: 401, though the author is fine', st == 401, (st, r))
+    record('revoked as approver_demoted', grant_row(gt['access']).endswith(':approver_demoted'), grant_row(gt['access']))
+    wp('user', 'set-role', 'oauth3admin', 'administrator')
+    # The approver is deleted.
+    third = login('oauth3admin', 'oauth3-pass')
+    gt2 = grant(third, client_id, extra={'acting_user': agent_id}) if third else {'token_status': 0}
+    record('approved again for the author', gt2['token_status'] == 200, gt2.get('body'))
+    wp('user', 'delete', 'oauth3admin', '--yes', '--reassign=1')
+    record('approver deleted: the connection is revoked as approver_deleted', grant_row(gt2.get('access') or 'x').endswith(':approver_deleted'), grant_row(gt2.get('access') or 'x'))
+    st, hd, r = call(gt2.get('access') or 'iato_at_x', 'get_site_info', {})
+    record('and the token gets 401', st == 401, (st, r))
+    st, b = token(grant_type='refresh_token', refresh_token=gt2.get('refresh') or 'x', client_id=client_id, resource=RES)
+    record('and the refresh is refused', st == 400 and b.get('error') == 'invalid_grant', b)
+
+# The user it acts as is deleted.
+gd = grant(admin, client_id, extra={'acting_user': agent2_id})
+record('approving for the second author', gd['token_status'] == 200 and call(gd['access'], 'get_site_info', {})[0] == 200, gd['body'])
+wp('user', 'delete', 'oauthagent2', '--yes', '--reassign=1')
+st, hd, r = call(gd['access'], 'get_site_info', {})
+record('the user it acts as deleted: 401, never the approver', st == 401, (st, r))
+record('revoked as user_deleted', grant_row(gd['access']).endswith(':user_deleted'), grant_row(gd['access']))
+own = grant(admin, client_id)
+record('a connection acting as the approver is unaffected', own['token_status'] == 200 and call(own['access'], 'get_site_info', {})[0] == 200 and grant_row(own['access']) == f'{admin_id}:{admin_id}:live', grant_row(own['access']) if own.get('access') else own['body'])
 
 # ── 11. Claude Code shape: loopback with an ephemeral port ──────────────
 print('# 11. loopback redirect')

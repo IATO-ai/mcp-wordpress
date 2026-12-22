@@ -69,6 +69,16 @@ if ( ! class_exists( 'WP_REST_Request' ) ) {
 if ( ! function_exists( 'get_user_by' ) ) {
 	function get_user_by( string $field, mixed $value ): WP_User|false {
 		$id = (int) $value;
+		if ( 'login' === strtolower( $field ) ) {
+			// 1.24.0: the approval form looks a typed user name up.
+			$id = 0;
+			foreach ( IATO_Test_Auth_State::$users as $uid => $u ) {
+				if ( ( $u['login'] ?? null ) === (string) $value ) {
+					$id = (int) $uid;
+				}
+			}
+			$field = 'id';
+		}
 		if ( 'id' !== strtolower( $field ) || ! ( IATO_Test_Auth_State::$users[ $id ]['exists'] ?? false ) ) {
 			return false;
 		}

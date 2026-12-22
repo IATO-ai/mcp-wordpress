@@ -742,6 +742,8 @@ Each connection (an OAuth authorization, an Application Password, the site key) 
 
 **Addresses.** `/iato-mcp/v1/message/<label>` answers as `/iato-mcp/v1/message` does, for any label of 1 to 40 lowercase letters, digits and hyphens, with no hyphen first or last. The label grants nothing. For OAuth each address is a resource of its own: a 401 names `/.well-known/oauth-protected-resource/wp-json/iato-mcp/v1/message/<label>`, whose `resource` is that address, and a token works only where it was approved. A client that sends no `resource` gets a connection for the plain address.
 
+**The user an OAuth connection acts as (1.24.0).** The administrator who approves a connection chooses the WordPress user it runs as: themselves, or a user who holds `edit_posts` and not `manage_options`. Capability checks, authorship and change receipts (`actor.user_id`) use that user. A token is refused with 401, and its grant revoked, when that user is gone, no longer holds `edit_posts` or has been given `manage_options`, or when the approver is gone or no longer holds `manage_options`; the token endpoint answers `invalid_grant` for a code or refresh token in the same case. Nothing falls back to the approver. Revoke reasons in the call log: `user_missing`, `user_demoted`, `user_promoted`, `approver_missing`, `approver_demoted`, `approver_deleted`, `user_deleted`.
+
 ---
 
 ## Backwards Compatibility

@@ -2298,7 +2298,7 @@ JS;
 						<strong style="font-size: 14px;"><?php esc_html_e( 'Option A — Claude.ai or Claude Desktop (Connectors UI)', 'iato-mcp' ); ?></strong>
 						<span style="display: inline-block; background: #5a89f4; color: #fff; padding: 1px 8px; border-radius: 10px; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; margin-left: 6px; vertical-align: middle;"><?php esc_html_e( 'Recommended', 'iato-mcp' ); ?></span>
 					</div>
-					<p style="margin: 0; color: #475569; font-size: 13px; line-height: 1.5;"><?php esc_html_e( 'In Claude, click Add Custom Connector, paste the URL above, and click Connect. OAuth handles authentication — no credentials needed.', 'iato-mcp' ); ?></p>
+					<p style="margin: 0; color: #475569; font-size: 13px; line-height: 1.5;"><?php esc_html_e( 'In Claude, add a custom connector, paste the URL above, choose Continue, then Add. OAuth handles authentication — no credentials needed.', 'iato-mcp' ); ?></p>
 				</div>
 
 				<div style="text-align: center; color: #94a3b8; font-size: 11px; margin: 4px 0; letter-spacing: 2px; text-transform: uppercase;"><?php esc_html_e( '— or —', 'iato-mcp' ); ?></div>
@@ -2492,7 +2492,7 @@ JS;
 					?>
 				</span>
 			</div>
-			<p class="iato-card-desc"><?php esc_html_e( 'AI clients that connected through OAuth (for example the Claude connector). Each one holds its own token, acts as the administrator who approved it, and can be revoked here without affecting the other connections or the API key above.', 'iato-mcp' ); ?> <a href="<?php echo esc_url( IATO_MCP_Connections_Admin::url() ); ?>"><?php esc_html_e( 'Choose what each one may do', 'iato-mcp' ); ?></a></p>
+			<p class="iato-card-desc"><?php esc_html_e( 'AI clients that connected through OAuth (for example the Claude connector). Each one holds its own token, acts as the WordPress user chosen when it was approved, and can be revoked here without affecting the other connections or the API key above.', 'iato-mcp' ); ?> <a href="<?php echo esc_url( IATO_MCP_Connections_Admin::url() ); ?>"><?php esc_html_e( 'Choose what each one may do', 'iato-mcp' ); ?></a></p>
 
 			<?php if ( empty( $grants ) ) : ?>
 				<p class="iato-hint"><?php esc_html_e( 'No OAuth clients are connected.', 'iato-mcp' ); ?></p>
@@ -2526,6 +2526,21 @@ JS;
 									<?php echo esc_html( $user->display_name ); ?> <small><?php echo esc_html( $user->user_login ); ?></small>
 								<?php else : ?>
 									<span class="iato-badge iato-badge--danger"><?php printf( /* translators: %d: user ID */ esc_html__( 'deleted user #%d', 'iato-mcp' ), (int) $g['user_id'] ); ?></span>
+								<?php endif; ?>
+								<?php
+								$approver_id = (int) ( $g['approved_by'] ?? $g['user_id'] );
+								if ( $approver_id !== (int) $g['user_id'] ) :
+									$approver = get_user_by( 'id', $approver_id );
+									?>
+									<br><small>
+									<?php
+									printf(
+										/* translators: %s: a user's login, or "deleted user #N" */
+										esc_html__( 'approved by %s', 'iato-mcp' ),
+										esc_html( $approver ? $approver->user_login : sprintf( /* translators: %d: user ID */ __( 'deleted user #%d', 'iato-mcp' ), $approver_id ) )
+									);
+									?>
+									</small>
 								<?php endif; ?>
 							</td>
 							<td><?php echo esc_html( $since ); ?></td>

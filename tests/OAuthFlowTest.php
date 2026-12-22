@@ -564,6 +564,157 @@ final class OAuthFlowTest extends TestCase {
 		$this->assertSame( 'user_missing', self::log_rows( 'revoke' )[1]['error_code'] );
 	}
 
+	// ── the user a connection acts as (1.24.0) ──────────────────────────
+
+	/** Validate and approve as $approver for $acting; the redirect's query. */
+	private function approve_as( string $client_id, int $approver, int $acting, string $preset = 'drafts_only' ): array {
+		$check = IATO_MCP_OAuth::validate_authorize_request( $this->authorize_query( $client_id ) );
+		return self::redirect_params( IATO_MCP_OAuth::approve( $check['params'], $approver, self::NOW, $preset, $acting ) );
+	}
+
+	public function test_approving_for_another_user_records_both(): void {
+		$client_id = $this->client();
+		$q         = $this->approve_as( $client_id, 1, 5 );
+		$code_row  = $this->store->row_for( $q['code'] );
+		$grant     = $this->store->grants[ $code_row['grant_id'] ];
+		$this->assertSame( [ 5, 1 ], [ $grant['user_id'], $grant['approved_by'] ], 'acts as the editor, approved by the administrator' );
+		$this->assertSame( 5, $code_row['user_id'] );
+		$row = end( $this->connections->rows );
+		$this->assertSame( [ 5, 1 ], [ $row['user_id'], $row['updated_by'] ], 'the connection is the editor, its policy set by the administrator' );
+		$this->assertSame( 5, self::log_rows( 'grant' )[0]['request_args']['acts_as'] );
+		$this->assertSame( 1, self::log_rows( 'grant' )[0]['auth_user_id'], 'logged as the approver' );
+
+		$r = $this->exchange( $q['code'], $client_id );
+		$this->assertSame( 200, $r['status'], json_encode( $r ) );
+		$this->assertSame( 5, $this->store->row_for( $r['body']['access_token'] )['user_id'] );
+		$r2 = $this->refresh( $r['body']['refresh_token'], $client_id, [], self::NOW + 60 );
+		$this->assertSame( 200, $r2['status'], 'refresh keeps working while both qualify' );
+		$this->assertSame( 5, $this->store->row_for( $r2['body']['access_token'] )['user_id'] );
+
+		$same = $this->approve( $client_id );
+		$this->assertSame( 1, $this->store->grants[ $this->store->row_for( $same['code'] )['grant_id'] ]['approved_by'], 'by default it acts as, and was approved by, the approver' );
+		$this->assertArrayNotHasKey( 'acts_as', self::log_rows( 'grant' )[1]['request_args'] );
+	}
+
+	public function test_users_a_connection_may_not_act_as(): void {
+		IATO_Test_Auth_State::$users[6] = [ 'login' => 'subscriber', 'caps' => [ 'read' => true ], 'exists' => true ];
+		$this->assertSame( '', IATO_MCP_OAuth::acting_user_problem( 1, 1 ), 'the approver' );
+		$this->assertSame( '', IATO_MCP_OAuth::acting_user_problem( 5, 1 ), 'an editor' );
+		$this->assertSame( 'administrator', IATO_MCP_OAuth::acting_user_problem( 2, 1 ), 'another administrator' );
+		$this->assertSame( 'cannot_edit_posts', IATO_MCP_OAuth::acting_user_problem( 6, 1 ) );
+		$this->assertSame( 'missing', IATO_MCP_OAuth::acting_user_problem( 77, 1 ) );
+		$this->assertSame( 'missing', IATO_MCP_OAuth::acting_user_problem( 0, 1 ) );
+
+		$client_id = $this->client();
+		foreach ( [ 2, 6, 77 ] as $acting ) {
+			$q = $this->approve_as( $client_id, 1, $acting, 'full' );
+			$this->assertSame( 'access_denied', $q['error'] ?? null, "acting as {$acting}" );
+			$this->assertArrayNotHasKey( 'code', $q );
+		}
+		$this->assertSame( [], $this->store->grants, 'nothing recorded' );
+		$this->assertSame( [], $this->connections->rows );
+
+		// A grants table that cannot record the approver: only the approver.
+		$this->store->approvers_recordable = false;
+		$this->assertSame( 'not_recordable', IATO_MCP_OAuth::acting_user_problem( 5, 1 ) );
+		$this->assertSame( '', IATO_MCP_OAuth::acting_user_problem( 1, 1 ) );
+		$this->assertSame( 'access_denied', $this->approve_as( $client_id, 1, 5 )['error'] ?? null );
+		$this->assertSame( [], $this->store->grants );
+		$this->assertArrayHasKey( 'code', $this->approve_as( $client_id, 1, 1 ), 'acting as the approver still works' );
+	}
+
+	public function test_the_user_the_form_chose(): void {
+		$this->assertSame( 1, IATO_MCP_OAuth::acting_user_from_form( [], 1 ), 'nothing chosen: the approver' );
+		$this->assertSame( 1, IATO_MCP_OAuth::acting_user_from_form( [ 'acting_user' => '' ], 1 ) );
+		$this->assertSame( 5, IATO_MCP_OAuth::acting_user_from_form( [ 'acting_user' => '5' ], 1 ) );
+		$this->assertSame( 0, IATO_MCP_OAuth::acting_user_from_form( [ 'acting_user' => '5 OR 1' ], 1 ), 'anything but an ID is nobody' );
+		$this->assertSame( 0, IATO_MCP_OAuth::acting_user_from_form( [ 'acting_user' => [ '5' ] ], 1 ) );
+		$this->assertSame( 0, IATO_MCP_OAuth::acting_user_from_form( [ 'acting_user' => '-5' ], 1 ) );
+		$this->assertSame( 5, IATO_MCP_OAuth::acting_user_from_form( [ 'acting_user_login' => ' #5 ' ], 1 ), 'a typed ID, written with #' );
+		$this->assertSame( 0, IATO_MCP_OAuth::acting_user_from_form( [ 'acting_user_login' => '5' ], 1 ), 'digits alone are a user name, never an ID' );
+		$this->assertSame( 0, IATO_MCP_OAuth::acting_user_from_form( [ 'acting_user_login' => '#5x' ], 1 ) );
+		$this->assertSame( 5, IATO_MCP_OAuth::acting_user_from_form( [ 'acting_user_login' => 'editor' ], 1 ), 'a user name' );
+		IATO_Test_Auth_State::$users[7] = [ 'login' => '5', 'caps' => [ 'read' => true, 'edit_posts' => true ], 'exists' => true ];
+		$this->assertSame( 7, IATO_MCP_OAuth::acting_user_from_form( [ 'acting_user_login' => '5' ], 1 ), 'an all-digit user name is that user, not user 5' );
+		$this->assertSame( 0, IATO_MCP_OAuth::acting_user_from_form( [ 'acting_user_login' => 'nobody' ], 1 ) );
+		$this->assertSame( 0, IATO_MCP_OAuth::acting_user_from_form( [ 'acting_user_login' => 'nobody@example.test' ], 1 ) );
+		$this->assertSame( 5, IATO_MCP_OAuth::acting_user_from_form( [ 'acting_user_login' => '', 'acting_user' => '5' ], 1 ), 'an empty field falls through to the list' );
+	}
+
+	public function test_exchange_and_refresh_stop_when_either_user_no_longer_qualifies(): void {
+		// The user it acts as can no longer edit posts: the code is refused.
+		$client_id = $this->client();
+		$q         = $this->approve_as( $client_id, 1, 5 );
+		IATO_Test_Auth_State::$users[5]['caps']['edit_posts'] = false;
+		$r = $this->exchange( $q['code'], $client_id );
+		$this->assertSame( 'invalid_grant', $r['body']['error'] );
+		$this->assertStringContainsString( 'acts as', $r['body']['error_description'] );
+		$this->assertSame( 'user_demoted', $this->store->grants[ $this->store->row_for( $q['code'] )['grant_id'] ]['revoked_reason'] );
+		$this->assertSame( 'user_demoted', self::log_rows( 'revoke' )[0]['error_code'] );
+		IATO_Test_Auth_State::$users[5]['caps']['edit_posts'] = true;
+
+		// The approver stops being an administrator: the refresh is refused, and nothing
+		// falls back to anyone.
+		$q = $this->approve_as( $client_id, 2, 5 );
+		$r = $this->exchange( $q['code'], $client_id );
+		$this->assertSame( 200, $r['status'] );
+		IATO_Test_Auth_State::$users[2]['caps']['manage_options'] = false;
+		$r = $this->refresh( $r['body']['refresh_token'], $client_id, [], self::NOW + 60 );
+		$this->assertSame( 'invalid_grant', $r['body']['error'] );
+		$this->assertStringContainsString( 'administrator who approved', $r['body']['error_description'] );
+		$this->assertSame( 'approver_demoted', self::log_rows( 'revoke' )[1]['error_code'] );
+
+		// The approver is deleted.
+		IATO_Test_Auth_State::$users[2]['caps']['manage_options'] = true;
+		$q = $this->approve_as( $client_id, 2, 5 );
+		IATO_Test_Auth_State::$users[2]['exists'] = false;
+		$r = $this->exchange( $q['code'], $client_id );
+		$this->assertSame( 'invalid_grant', $r['body']['error'] );
+		$this->assertSame( 'approver_missing', self::log_rows( 'revoke' )[2]['error_code'] );
+
+		// The user it acts as is made an administrator, which nobody approved.
+		IATO_Test_Auth_State::$users[2]['exists'] = true;
+		$q = $this->approve_as( $client_id, 1, 5 );
+		IATO_Test_Auth_State::$users[5]['caps']['manage_options'] = true;
+		$r = $this->exchange( $q['code'], $client_id );
+		$this->assertSame( 'invalid_grant', $r['body']['error'] );
+		$this->assertStringContainsString( 'made an administrator', $r['body']['error_description'] );
+		$this->assertSame( 'user_promoted', self::log_rows( 'revoke' )[3]['error_code'] );
+		unset( IATO_Test_Auth_State::$users[5]['caps']['manage_options'] );
+
+		// The user it acts as is deleted.
+		$q = $this->approve_as( $client_id, 1, 5 );
+		IATO_Test_Auth_State::$users[5]['exists'] = false;
+		$r = $this->exchange( $q['code'], $client_id );
+		$this->assertSame( 'invalid_grant', $r['body']['error'] );
+		$this->assertSame( 'user_missing', self::log_rows( 'revoke' )[4]['error_code'] );
+	}
+
+	public function test_deleting_a_user_ends_the_connections_they_approved_for_others(): void {
+		$client_id = $this->client();
+		$grant_of  = fn( array $q ): string => $this->store->row_for( $this->exchange( $q['code'], $client_id )['body']['access_token'] )['grant_id'];
+		$a         = $grant_of( $this->approve_as( $client_id, 2, 5 ) ); // approved by 2 for the editor
+		$b         = $grant_of( $this->approve_as( $client_id, 1, 5 ) ); // approved by 1 for the editor
+		$c         = $grant_of( $this->approve_as( $client_id, 2, 2 ) ); // 2 for themselves
+
+		IATO_MCP_OAuth::on_deleted_user( 2 );
+		$this->assertSame( 'approver_deleted', $this->store->grants[ $a ]['revoked_reason'] );
+		$this->assertSame( 'user_deleted', $this->store->grants[ $c ]['revoked_reason'] );
+		$this->assertNull( $this->store->grants[ $b ]['revoked_at'], 'another administrator\'s connection for the same editor stays' );
+		foreach ( $this->store->tokens as $t ) {
+			$this->assertSame( $t['grant_id'] === $b, null === $t['revoked_at'], 'tokens follow their grant: ' . $t['grant_id'] );
+		}
+		$this->assertSame( 2, self::log_rows( 'revoke' )[0]['request_args']['rows'] );
+	}
+
+	public function test_the_consent_screen_names_the_earlier_connections_user(): void {
+		$client_id = $this->client();
+		$this->assertSame( [ 'preset' => '', 'user_id' => 0 ], IATO_MCP_OAuth::earlier_connection( $client_id, '' ) );
+		$this->approve_as( $client_id, 1, 5, 'publish_and_lock' );
+		$this->assertSame( [ 'preset' => 'publish_and_lock', 'user_id' => 5 ], IATO_MCP_OAuth::earlier_connection( $client_id, '' ) );
+		$this->assertSame( 'publish_and_lock', IATO_MCP_OAuth::earlier_preset( $client_id, '' ) );
+	}
+
 	// ── token endpoint: refresh_token ─────────────────────────────────────
 
 	public function test_refresh_rotates_the_pair_under_the_same_grant(): void {
@@ -1062,6 +1213,17 @@ final class OAuthFlowTest extends TestCase {
 		$this->assertSame( '', IATO_MCP_OAuth::earlier_preset( $g['client_id'], '' ) );
 		$this->assertSame( 'full', IATO_MCP_OAuth::screen_preset( $g['client_id'], '', self::CB ), 'deleted after 90 days: Claude starts on Full access' );
 		$this->assertSame( 'drafts_only', IATO_MCP_OAuth::screen_preset( $g['client_id'], '', 'https://example.com/cb' ), 'and any other app on Drafts only' );
+	}
+
+	public function test_a_screen_shown_again_keeps_the_chosen_preset_and_never_turns_none_into_full_access(): void {
+		$this->assertSame( 'full', IATO_MCP_OAuth::checked_preset( null, 'full' ), 'the first screen starts on screen_preset()' );
+		$this->assertSame( 'drafts_only', IATO_MCP_OAuth::checked_preset( null, 'drafts_only' ) );
+		foreach ( IATO_MCP_Connection_Policy::PRESETS as $preset ) {
+			$this->assertSame( $preset, IATO_MCP_OAuth::checked_preset( $preset, 'full' ), "shown again: {$preset} stays chosen" );
+		}
+		foreach ( [ null, 'FULL', 'full ', [ 'full' ], 'everything' ] as $raw ) {
+			$this->assertSame( 'drafts_only', IATO_MCP_OAuth::checked_preset( IATO_MCP_OAuth::posted_preset( $raw ), 'full' ), 'shown again with no exact preset posted: ' . wp_json_encode( $raw ) );
+		}
 	}
 
 	public function test_every_screen_that_starts_on_full_access_asks_who_started_it(): void {
