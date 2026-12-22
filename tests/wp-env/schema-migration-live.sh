@@ -12,15 +12,19 @@
 # retry (test-only mu-plugin tests/wp-env/mu-schema-refuse-alter.php); a site at
 # schema 7 (1.22.0) gets the connection tables with Full access for every
 # connection it has (step 8), and running the steps again gives nothing back to
-# one that has been restricted or is new.
+# one that has been restricted or is new; a site at schema 8 (1.23.0) gets the
+# grants' approved_by, filled with the user each grant acts as (step 9), and a
+# replay leaves a grant approved for another user as it is.
 #
 # All state is prepared and read through `wp db query`, which does not boot
 # WordPress: any `wp option` / `wp eval` call would run the plugin's
 # migrations itself before executing and hide what the HTTP load does.
 #   tests/wp-env/schema-migration-live.sh [base-url]
+# Another site: WPENV_DIR (its wp-env folder) and WPENV_SVC (default cli), with its base-url.
 set -u
-cd "$(dirname "$0")/../.."
-W() { npx @wordpress/env run cli "$@" 2>/dev/null </dev/null | grep -v '^ℹ' | grep -v '^✔' | grep -v '^$'; }
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "${WPENV_DIR:-$REPO}"
+W() { npx @wordpress/env run "${WPENV_SVC:-cli}" "$@" 2>/dev/null </dev/null | tr -d '\r' | grep -v '^ℹ' | grep -v '^✔' | grep -v '^$'; }
 Q() { W wp db query "$1" --skip-column-names | tail -1; }
 X() { W wp db query "$1" >/dev/null; }
 B="${1:-http://localhost:8888}"
@@ -32,8 +36,8 @@ load() { curl -s -o /dev/null "$B/"; }
 opt() { Q "SELECT option_value FROM $O WHERE option_name='$1'"; }
 setopt_() { X "INSERT INTO $O (option_name, option_value, autoload) VALUES ('$1', '$2', 'off') ON DUPLICATE KEY UPDATE option_value='$2'"; }
 delopt() { X "DELETE FROM $O WHERE option_name='$1'"; }
-LATEST=$(grep -o "VERSION = [0-9]*" includes/class-schema.php | grep -o '[0-9]*$')
-PLUGIN_VERSION=$(grep -o "IATO_MCP_VERSION', '[0-9.]*" iato-mcp.php | grep -o '[0-9.]*$')
+LATEST=$(grep -o "VERSION = [0-9]*" "$REPO/includes/class-schema.php" | grep -o '[0-9]*$')
+PLUGIN_VERSION=$(grep -o "IATO_MCP_VERSION', '[0-9.]*" "$REPO/iato-mcp.php" | grep -o '[0-9.]*$')
 
 # Seed one grant so the backfill has something to derive.
 GRANT=$(python3 -c 'import secrets;print(secrets.token_hex(16))')
@@ -176,7 +180,7 @@ check "field widened" "$(coltype "$R" field)" "varchar:255"
 check "no problem recorded" "$(opt iato_mcp_schema_health)" ""
 check "receipt rows unchanged" "$(Q "SELECT COUNT(*) FROM $R")" "$RECEIPTS_BEFORE"
 
-echo "# I. the repair (step 8 runs it, as step 7 did) when the database refuses an ALTER: the site works, the problem is recorded, the retry waits"
+echo "# I. the repair (step 9 runs it, as steps 7 and 8 did) when the database refuses an ALTER: the site works, the problem is recorded, the retry waits"
 MU=wp-content/mu-plugins/iato-mcp-test-refuse-alter.php
 W mkdir -p wp-content/mu-plugins
 W cp wp-content/plugins/mcp-wordpress/tests/wp-env/mu-schema-refuse-alter.php "$MU"
@@ -186,7 +190,7 @@ attempts() { opt iato_mcp_schema_health | grep -o '"attempts";i:[0-9]*' | grep -
 X "ALTER TABLE $R FORCE"
 X "ALTER TABLE $R DROP COLUMN pruned_at"
 setopt_ iato_test_refuse_alter 1
-setopt_ iato_mcp_schema_version 7 # From 6, two steps would each make an attempt.
+setopt_ iato_mcp_schema_version 8 # From 7 or below, more than one step would make an attempt.
 load
 check "the step did not stop the run" "$(opt iato_mcp_schema_version)" "$LATEST"
 check "the site still answers" "$(curl -s -o /dev/null -w '%{http_code}' "$B/")" "200"
@@ -207,7 +211,7 @@ check "and the problem is gone" "$(opt iato_mcp_schema_health)" ""
 X "ALTER TABLE $R FORCE"
 X "ALTER TABLE $R DROP COLUMN pruned_at"
 setopt_ iato_test_refuse_alter 1
-setopt_ iato_mcp_schema_version 7
+setopt_ iato_mcp_schema_version 8
 load
 check "the problem is recorded again" "$(health_has pruned_at)" "1"
 X "DELETE FROM $O WHERE option_name = 'iato_test_refuse_alter'"
@@ -249,6 +253,28 @@ check "replayed: no row added" "$(Q "SELECT COUNT(*) FROM $C")" "$ROWS"
 X "UPDATE $C SET policy = JSON_OBJECT('version', 1, 'preset', 'full', 'tools_off', JSON_ARRAY()) WHERE connection_key='site_key'"
 W wp user application-password delete 1 "$PW_UUID" >/dev/null
 X "DELETE FROM $C WHERE connection_key IN ('oauth:$GRANT', 'app:$PW_UUID')"
+
+echo "# K. site at schema 8 (1.23.0): step 9 records who approved each OAuth connection"
+G="${P}iato_mcp_oauth_grants"
+OTHER=$(python3 -c 'import secrets;print(secrets.token_hex(16))')
+X "ALTER TABLE $G FORCE"
+[ "$(col "$G" approved_by)" = "1" ] && X "ALTER TABLE $G DROP COLUMN approved_by"
+setopt_ iato_mcp_schema_version 8
+check "no approved_by column before the load" "$(col "$G" approved_by)" "0"
+load
+check "schema version latest" "$(opt iato_mcp_schema_version)" "$LATEST"
+check "grants have approved_by" "$(col "$G" approved_by)" "1"
+check "and its index" "$(Q "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '$G' AND INDEX_NAME = 'approved_by'")" "1"
+check "an existing grant was approved by the user it acts as" "$(Q "SELECT approved_by FROM $G WHERE grant_id='$GRANT'")" "1"
+check "no grant is left without an approver" "$(Q "SELECT COUNT(*) FROM $G WHERE approved_by = 0")" "0"
+check "no problem recorded" "$(opt iato_mcp_schema_health)" ""
+X "INSERT INTO $G (grant_id, client_id, user_id, approved_by, redirect_uri, granted_at) VALUES ('$OTHER', 'schema-live', 7, 3, 'https://claude.ai/cb', '$NOW')"
+delopt iato_mcp_schema_version
+load
+check "replayed: schema version latest" "$(opt iato_mcp_schema_version)" "$LATEST"
+check "replayed: a grant for another user keeps its approver" "$(Q "SELECT CONCAT(user_id, ':', approved_by) FROM $G WHERE grant_id='$OTHER'")" "7:3"
+check "replayed: the existing grant unchanged" "$(Q "SELECT approved_by FROM $G WHERE grant_id='$GRANT'")" "1"
+X "DELETE FROM $G WHERE grant_id='$OTHER'"
 
 # Cleanup
 delopt iato_test_refuse_alter

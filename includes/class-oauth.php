@@ -10,13 +10,16 @@
  *
  * Credentials (since 1.13.0; before that every step handed out the site key):
  *   - authorization code: random, single use, 5 minutes, bound to the client,
- *     redirect URI, PKCE challenge and approving administrator;
+ *     redirect URI, PKCE challenge, approving administrator and the user the
+ *     connection acts as;
  *   - access token: random, per grant, 1 hour, prefixed `iato_at_`;
  *   - refresh token: random, rotating, 30-day sliding expiry, `iato_rt_`;
  *   - absolute grant lifetime 180 days (filter `iato_mcp_oauth_grant_lifetime`).
  * All of them are stored as SHA-256 hashes in the tables owned by
- * IATO_MCP_OAuth_Store. A token acts as the administrator who approved it;
- * IATO_MCP_Auth re-checks that user on every request. The site key is never
+ * IATO_MCP_OAuth_Store. A token acts as the WordPress user the administrator
+ * chose when approving it, by default that administrator (1.24.0);
+ * IATO_MCP_Auth re-checks both users on every request
+ * (IATO_MCP_Auth::oauth_users_state()). The site key is never
  * involved and keeps working unchanged on the Bearer path.
  *
  * Endpoints (served from the `init` hook, so they work on any permalink
@@ -69,6 +72,11 @@ class IATO_MCP_OAuth {
 	public const LABEL_PATTERN = '[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?';
 	/** Registration accepts at most this many redirect URIs. */
 	public const MAX_REDIRECT_URIS = 10;
+	/**
+	 * The approval screen lists at most this many users a connection can act as (1.24.0).
+	 * A site with more gets a field for the user name instead.
+	 */
+	public const MAX_LISTED_USERS = 200;
 
 	private const GRANT_TYPES    = [ 'authorization_code', 'refresh_token' ];
 	private const RESPONSE_TYPES = [ 'code' ];
@@ -505,12 +513,118 @@ class IATO_MCP_OAuth {
 				self::redirect_to_client( self::deny( $params ) );
 			}
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- verified just above; posted_preset() keeps only an exact preset.
-			$preset = self::posted_preset( isset( $_POST['preset'] ) ? wp_unslash( $_POST['preset'] ) : null );
-			self::redirect_to_client( self::approve( $params, (int) get_current_user_id(), time(), $preset ) );
+			$preset   = self::posted_preset( isset( $_POST['preset'] ) ? wp_unslash( $_POST['preset'] ) : null );
+			$approver = (int) get_current_user_id();
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified just above.
+			$acting  = self::acting_user_from_form( is_array( $_POST ) ? wp_unslash( $_POST ) : [], $approver );
+			$problem = self::acting_user_problem( $acting, $approver );
+			if ( '' !== $problem ) {
+				// Asked again rather than sent back to the client: the administrator chose a
+				// user this connection may not act as.
+				self::log_step( 'authorize', [ 'status' => 'error', 'error_code' => 'acting_user_' . $problem, 'args' => [ 'client_id' => $params['client_id'], 'address' => self::address_name( $params['label'] ), 'acts_as' => $acting ] ], $approver );
+				status_header( 400 );
+				self::render_authorize_screen( $client, $params, wp_get_current_user(), $problem, $acting, $preset );
+			}
+			self::redirect_to_client( self::approve( $params, $approver, time(), $preset, $acting ) );
 		}
 
 		self::log_step( 'consent_shown', [ 'status' => 'success', 'args' => [ 'client_id' => $params['client_id'], 'address' => self::address_name( $params['label'] ) ] ], (int) get_current_user_id() );
 		self::render_authorize_screen( $client, $params, wp_get_current_user() );
+	}
+
+	// ── The user a connection acts as (1.24.0) ────────────────────────────
+
+	/**
+	 * Which user the approval form chose: the list's `acting_user` (an ID), or on a site
+	 * with too many users to list, `acting_user_login`: a user name, then an email address,
+	 * and an ID only when written with `#` (`#42`), because a user name can be all digits.
+	 * Nothing chosen is the approver. 0 when a typed user does not exist.
+	 *
+	 * @param array<string,mixed> $form The posted fields, unslashed.
+	 */
+	public static function acting_user_from_form( array $form, int $approver_id ): int {
+		$typed = is_string( $form['acting_user_login'] ?? null ) ? trim( sanitize_text_field( $form['acting_user_login'] ) ) : '';
+		if ( '' !== $typed ) {
+			if ( 1 === preg_match( '/^#(\d+)$/', $typed, $m ) ) {
+				$user = get_user_by( 'id', (int) $m[1] );
+			} else {
+				$user = get_user_by( 'login', $typed ) ?: ( is_email( $typed ) ? get_user_by( 'email', $typed ) : false );
+			}
+			return $user ? (int) $user->ID : 0;
+		}
+		$chosen = $form['acting_user'] ?? null;
+		if ( null === $chosen || '' === $chosen ) {
+			return $approver_id;
+		}
+		return is_scalar( $chosen ) && ctype_digit( (string) $chosen ) ? (int) $chosen : 0;
+	}
+
+	/**
+	 * Why a connection may not act as this user, or '' when it may: the approver, or any
+	 * user who can edit posts and is not an administrator. Another administrator is refused,
+	 * because the connection would then be recorded as that person while gaining nothing.
+	 * Nobody but the approver where the grants table cannot record who approved it.
+	 *
+	 * @return string '' | 'missing' | 'cannot_edit_posts' | 'administrator' | 'not_recordable'
+	 */
+	public static function acting_user_problem( int $user_id, int $approver_id ): string {
+		$user = $user_id > 0 ? get_user_by( 'id', $user_id ) : false;
+		if ( ! $user || ! $user->exists() ) {
+			return 'missing';
+		}
+		if ( $user_id === $approver_id ) {
+			return '';
+		}
+		if ( ! IATO_MCP_OAuth_Store::instance()->can_record_approvers() ) {
+			return 'not_recordable';
+		}
+		if ( ! user_can( $user, 'edit_posts' ) ) {
+			return 'cannot_edit_posts';
+		}
+		if ( user_can( $user, IATO_MCP_Auth::OWNER_CAP ) ) {
+			return 'administrator';
+		}
+		return '';
+	}
+
+	/**
+	 * The users the approval screen offers: the approver first, then everyone who can edit
+	 * posts and is not an administrator, by display name. `more` when there are more than
+	 * MAX_LISTED_USERS, and the screen asks for a user name instead. Only the approver,
+	 * with `limited`, where the grants table cannot record who approved a connection.
+	 *
+	 * @return array{users:WP_User[],more:bool,limited:bool}
+	 */
+	public static function acting_user_choices( WP_User $approver ): array {
+		if ( ! IATO_MCP_OAuth_Store::instance()->can_record_approvers() ) {
+			return [ 'users' => [ $approver ], 'more' => false, 'limited' => true ];
+		}
+		$others = get_users(
+			[
+				'capability'         => 'edit_posts',
+				'capability__not_in' => [ IATO_MCP_Auth::OWNER_CAP ],
+				'exclude'            => [ (int) $approver->ID ],
+				'orderby'            => 'display_name',
+				'order'              => 'ASC',
+				'number'             => self::MAX_LISTED_USERS + 1,
+			]
+		);
+		$others = is_array( $others ) ? $others : [];
+		return [
+			'users'   => array_merge( [ $approver ], array_slice( $others, 0, self::MAX_LISTED_USERS ) ),
+			'more'    => count( $others ) > self::MAX_LISTED_USERS,
+			'limited' => false,
+		];
+	}
+
+	/** A user's roles, translated, for the approval screen and the Connections tab. */
+	public static function role_names( WP_User $user ): string {
+		$names = [];
+		$roles = function_exists( 'wp_roles' ) ? wp_roles()->roles : [];
+		foreach ( (array) $user->roles as $role ) {
+			$names[] = isset( $roles[ $role ]['name'] ) ? translate_user_role( $roles[ $role ]['name'] ) : $role;
+		}
+		return implode( ', ', $names );
 	}
 
 	/**
@@ -625,26 +739,33 @@ class IATO_MCP_OAuth {
 	 * Returns the redirect URL carrying code, state and iss.
 	 *
 	 * @param array{client_id:string,redirect_uri:string,state:string,code_challenge:string,resource:string,resource_upgraded:bool,label?:string} $params
-	 * @param string $preset What the connection may do (1.23.0). Anything that is not a
-	 *                       preset gets DEFAULT_PRESET (Drafts only), never Full access,
-	 *                       whatever the screen started on (1.23.1).
+	 * @param int    $user_id The administrator approving it.
+	 * @param string $preset  What the connection may do (1.23.0). Anything that is not a
+	 *                        preset gets DEFAULT_PRESET (Drafts only), never Full access,
+	 *                        whatever the screen started on (1.23.1).
+	 * @param int    $acting  The user the connection acts as (1.24.0); 0 is the approver.
 	 */
-	public static function approve( array $params, int $user_id, int $now, string $preset = IATO_MCP_Connection_Policy::DEFAULT_PRESET ): string {
+	public static function approve( array $params, int $user_id, int $now, string $preset = IATO_MCP_Connection_Policy::DEFAULT_PRESET, int $acting = 0 ): string {
 		$store    = IATO_MCP_OAuth_Store::instance();
 		$grant_id = self::random_hex( 16 );
 		$code     = self::random_string( 32 );
 		$label    = (string) ( $params['label'] ?? '' );
 		$policy   = IATO_MCP_Connection_Policy::make( $preset );
+		$acting   = $acting > 0 ? $acting : $user_id;
 
+		if ( $acting !== $user_id && '' !== self::acting_user_problem( $acting, $user_id ) ) {
+			return self::error_redirect( $params['redirect_uri'], 'access_denied', 'the connection cannot act as the chosen user', $params['state'] );
+		}
 		// What it may do comes first: there is never a grant without it. The daily cleanup
 		// ends the row if the rest fails.
-		if ( ! IATO_MCP_Connections::create( IATO_MCP_Connections::key_for_grant( $grant_id ), 'oauth', $user_id, $policy, $user_id ) ) {
+		if ( ! IATO_MCP_Connections::create( IATO_MCP_Connections::key_for_grant( $grant_id ), 'oauth', $acting, $policy, $user_id ) ) {
 			return self::error_redirect( $params['redirect_uri'], 'server_error', 'the permissions of this connection could not be recorded', $params['state'] );
 		}
 		$recorded = $store->insert_grant( [
 			'grant_id'     => $grant_id,
 			'client_id'    => $params['client_id'],
-			'user_id'      => $user_id,
+			'user_id'      => $acting,
+			'approved_by'  => $user_id,
 			'redirect_uri' => $params['redirect_uri'],
 			'granted_at'   => self::ts( $now ),
 			'label'        => '' !== $label ? $label : null,
@@ -657,7 +778,7 @@ class IATO_MCP_OAuth {
 			'token_hash'     => self::hash_token( $code ),
 			'grant_id'       => $grant_id,
 			'client_id'      => $params['client_id'],
-			'user_id'        => $user_id,
+			'user_id'        => $acting,
 			'redirect_uri'   => $params['redirect_uri'],
 			'code_challenge' => $params['code_challenge'],
 			'granted_at'     => self::ts( $now ),
@@ -666,7 +787,7 @@ class IATO_MCP_OAuth {
 		] );
 		$store->mark_client_authorized( $params['client_id'], self::ts( $now ) );
 
-		self::log( 'grant', [ 'client_id' => $params['client_id'], 'grant_id' => $grant_id, 'redirect_host' => self::redirect_host( $params['redirect_uri'] ), 'preset' => $policy['preset'], 'address' => self::address_name( $label ) ], $user_id );
+		self::log( 'grant', [ 'client_id' => $params['client_id'], 'grant_id' => $grant_id, 'redirect_host' => self::redirect_host( $params['redirect_uri'] ), 'preset' => $policy['preset'], 'address' => self::address_name( $label ) ] + ( $acting !== $user_id ? [ 'acts_as' => $acting ] : [] ), $user_id );
 		if ( ! empty( $params['resource_upgraded'] ) ) {
 			self::log( 'resource_scheme_upgrade', [ 'client_id' => $params['client_id'], 'resource' => $params['resource'] ], $user_id );
 		}
@@ -767,11 +888,9 @@ class IATO_MCP_OAuth {
 			if ( ! $rc['ok'] ) {
 				return self::token_refused( $ctx, 'invalid_target', 'resource does not identify this MCP server' );
 			}
-			$admin = IATO_MCP_Auth::administrator_state( $row['user_id'] );
-			if ( 'ok' !== $admin['state'] ) {
-				$store->revoke_grant( $row['grant_id'], self::ts( $now ), 'user_' . $admin['state'] );
-				self::log( 'revoke', [ 'reason' => 'user_' . $admin['state'], 'client_id' => $row['client_id'], 'grant_id' => $row['grant_id'] ], $row['user_id'], 'error', 'user_' . $admin['state'] );
-				return self::token_refused( $ctx, 'invalid_grant', 'the approving user no longer exists or is no longer an administrator' );
+			$stopped = self::users_stopped( $store, $row, $now );
+			if ( null !== $stopped ) {
+				return self::token_refused( $ctx, 'invalid_grant', $stopped );
 			}
 			if ( $rc['upgraded'] ) {
 				self::log( 'resource_scheme_upgrade', [ 'client_id' => $row['client_id'], 'resource' => $resource, 'at' => 'token' ], $row['user_id'] );
@@ -809,11 +928,9 @@ class IATO_MCP_OAuth {
 				self::log( 'revoke', [ 'reason' => 'grant_lifetime', 'client_id' => $row['client_id'], 'grant_id' => $row['grant_id'] ], $row['user_id'], 'error', 'grant_lifetime' );
 				return self::token_refused( $ctx, 'invalid_grant', 'authorization expired; approve the connection again' );
 			}
-			$admin = IATO_MCP_Auth::administrator_state( $row['user_id'] );
-			if ( 'ok' !== $admin['state'] ) {
-				$store->revoke_grant( $row['grant_id'], self::ts( $now ), 'user_' . $admin['state'] );
-				self::log( 'revoke', [ 'reason' => 'user_' . $admin['state'], 'client_id' => $row['client_id'], 'grant_id' => $row['grant_id'] ], $row['user_id'], 'error', 'user_' . $admin['state'] );
-				return self::token_refused( $ctx, 'invalid_grant', 'the approving user no longer exists or is no longer an administrator' );
+			$stopped = self::users_stopped( $store, $row, $now );
+			if ( null !== $stopped ) {
+				return self::token_refused( $ctx, 'invalid_grant', $stopped );
 			}
 			$rc = self::resource_check( $resource, (string) ( $row['grant_label'] ?? '' ) );
 			if ( ! $rc['ok'] ) {
@@ -828,6 +945,32 @@ class IATO_MCP_OAuth {
 		}
 
 		return self::token_refused( $ctx, 'unsupported_grant_type', '' );
+	}
+
+	/**
+	 * A code or refresh token whose users no longer qualify (IATO_MCP_Auth::oauth_users_state()):
+	 * the grant is revoked and logged, and the text for the refusal is returned. Null when
+	 * both are fine.
+	 *
+	 * @param array<string,mixed> $row The token row joined with its grant.
+	 */
+	private static function users_stopped( IATO_MCP_OAuth_Store $store, array $row, int $now ): ?string {
+		$approver = IATO_MCP_OAuth_Store::approver_of( $row );
+		$state    = IATO_MCP_Auth::oauth_users_state( (int) $row['user_id'], $approver )['state'];
+		if ( 'ok' === $state ) {
+			return null;
+		}
+		$store->revoke_grant( (string) $row['grant_id'], self::ts( $now ), $state );
+		self::log( 'revoke', [ 'reason' => $state, 'client_id' => $row['client_id'], 'grant_id' => $row['grant_id'] ], (int) $row['user_id'], 'error', $state );
+		if ( str_starts_with( $state, 'approver_' ) ) {
+			return 'the administrator who approved this connection no longer exists or is no longer an administrator';
+		}
+		if ( 'user_promoted' === $state ) {
+			return 'the user this connection acts as has been made an administrator, which it was not approved for';
+		}
+		return (int) $row['user_id'] === $approver
+			? 'the approving user no longer exists or is no longer an administrator'
+			: 'the user this connection acts as no longer exists or can no longer edit posts';
 	}
 
 	/** The grant a code or refresh token belongs to, for the log. */
@@ -934,7 +1077,10 @@ class IATO_MCP_OAuth {
 		return $n;
 	}
 
-	/** Revoke every grant a deleted user approved (`deleted_user` hook). */
+	/**
+	 * A deleted user's connections end (`deleted_user` hook): those that act as them, and
+	 * since 1.24.0 those they approved for another user.
+	 */
 	public static function on_deleted_user( int $user_id ): void {
 		$n = IATO_MCP_OAuth_Store::instance()->revoke_user_grants( $user_id, self::ts( time() ), 'user_deleted' );
 		if ( $n > 0 ) {
@@ -1133,6 +1279,29 @@ class IATO_MCP_OAuth {
 				.auth-preset input { margin: 3px 0 0; }
 				.auth-preset strong { display: block; font-size: 14px; }
 				.auth-preset small { display: block; font-size: 13px; color: var(--iato-text-secondary); line-height: 1.45; }
+				.auth-actor h3 label { cursor: pointer; }
+				.auth-actor select,
+				.auth-actor input[type="text"] {
+					width: 100%;
+					box-sizing: border-box;
+					font: inherit;
+					font-size: 14px;
+					padding: 8px 10px;
+					margin: 0 0 12px;
+					border: 1px solid var(--iato-border);
+					border-radius: 8px;
+					background: #fff;
+				}
+				.auth-actor .auth-hint { font-size: 13px; color: var(--iato-text-secondary); margin-top: -6px; }
+				.auth-error {
+					background: var(--iato-warning-bg);
+					color: var(--iato-warning);
+					border-radius: 8px;
+					padding: 10px 14px;
+					font-size: 13px;
+					margin: 0 0 12px;
+					line-height: 1.45;
+				}
 				.auth-actions {
 					display: flex;
 					gap: 10px;
@@ -1187,20 +1356,30 @@ CSS;
 	 * client registered, the administrator the connection will act as, and a choice of
 	 * what it may do (1.23.0).
 	 *
-	 * @param array<string,mixed> $client stored client row
-	 * @param array<string,mixed> $params validated authorization parameters
+	 * @param array<string,mixed> $client   stored client row
+	 * @param array<string,mixed> $params   validated authorization parameters
+	 * @param string              $problem  Why the user chosen last time was refused (1.24.0),
+	 *                                      acting_user_problem(), or ''.
+	 * @param int                 $selected The user chosen last time, 0 for the approver.
+	 * @param string|null         $preset   The preset posted last time (posted_preset(), so ''
+	 *                                      when none was), or null on the first screen.
 	 */
-	private static function render_authorize_screen( array $client, array $params, WP_User $approver ): void {
+	private static function render_authorize_screen( array $client, array $params, WP_User $approver, string $problem = '', int $selected = 0, ?string $preset = null ): void {
 		$site_name     = sanitize_text_field( get_bloginfo( 'name' ) );
 		$settings_url  = IATO_MCP_Connections_Admin::url();
 		$label         = (string) ( $params['label'] ?? '' );
-		$earlier       = self::earlier_preset( (string) $params['client_id'], $label );
+		$earlier_grant = self::earlier_connection( (string) $params['client_id'], $label );
+		$earlier       = $earlier_grant['preset'];
 		$starts_on     = self::preset_after( $earlier, (string) $params['redirect_uri'] );
 		$kept_earlier  = $starts_on === $earlier && IATO_MCP_Connection_Policy::FULL !== $starts_on;
+		$checked       = self::checked_preset( $preset, $starts_on );
+		$choices       = self::acting_user_choices( $approver );
+		$selected      = $selected > 0 ? $selected : (int) $approver->ID;
+		$earlier_user  = $earlier_grant['user_id'] > 0 && $earlier_grant['user_id'] !== (int) $approver->ID ? get_user_by( 'id', $earlier_grant['user_id'] ) : false;
 		$client_name   = (string) ( $client['client_name'] ?? '' );
 		$redirect_host = self::redirect_host( (string) $params['redirect_uri'] );
 		$loopback      = self::is_loopback_host( (string) ( parse_url( (string) $params['redirect_uri'], PHP_URL_HOST ) ?? '' ) );
-		$warning       = self::screen_warning( $starts_on, $loopback );
+		$warning       = self::screen_warning( $checked, $loopback );
 		$registered_at = self::format_local( (string) ( $client['created_at'] ?? '' ) );
 
 		// Never render the consent form inside a frame. Client registration is
@@ -1281,24 +1460,58 @@ CSS;
 						}
 						?>
 					</p>
-					<?php foreach ( IATO_MCP_Connection_Policy::preset_labels() as $preset => $text ) : ?>
+					<?php foreach ( IATO_MCP_Connection_Policy::preset_labels() as $key => $text ) : ?>
 						<label class="auth-preset">
-							<input type="radio" name="preset" value="<?php echo esc_attr( $preset ); ?>" <?php checked( $preset, $starts_on ); ?>>
+							<input type="radio" name="preset" value="<?php echo esc_attr( $key ); ?>" <?php checked( $key, $checked ); ?>>
 							<span><strong><?php echo esc_html( $text['label'] ); ?></strong><small><?php echo esc_html( $text['description'] ); ?></small></span>
 						</label>
 					<?php endforeach; ?>
 				</fieldset>
 				<div class="auth-permissions auth-actor">
-					<h3><?php esc_html_e( 'This connection will act as', 'iato-mcp' ); ?></h3>
+					<h3><label for="iato-acting-user"><?php esc_html_e( 'This connection will act as', 'iato-mcp' ); ?></label></h3>
+					<?php if ( '' !== $problem ) : ?>
+						<div class="auth-error" role="alert"><?php echo esc_html( self::acting_user_problem_text( $problem ) ); ?></div>
+					<?php endif; ?>
+					<?php if ( $choices['limited'] && '' === $problem ) : ?>
+						<div class="auth-error" role="note"><?php echo esc_html( self::approvers_not_recordable_text() ); ?></div>
+					<?php endif; ?>
+					<?php if ( $choices['more'] ) : ?>
+						<input type="text" id="iato-acting-user" name="acting_user_login" value="" placeholder="<?php echo esc_attr( $approver->user_login ); ?>" autocomplete="off">
+						<p class="auth-hint"><?php esc_html_e( 'A user name or email address, or # and a user ID, such as #42. Leave it empty to act as yourself.', 'iato-mcp' ); ?></p>
+					<?php else : ?>
+						<select id="iato-acting-user" name="acting_user">
+							<?php foreach ( $choices['users'] as $choice ) : ?>
+								<option value="<?php echo esc_attr( (string) $choice->ID ); ?>" <?php selected( (int) $choice->ID, $selected ); ?>>
+									<?php
+									echo esc_html(
+										(int) $choice->ID === (int) $approver->ID
+											/* translators: 1: display name, 2: user login */
+											? sprintf( __( '%1$s (%2$s), you', 'iato-mcp' ), $choice->display_name, $choice->user_login )
+											/* translators: 1: display name, 2: user login, 3: role names */
+											: sprintf( __( '%1$s (%2$s), %3$s', 'iato-mcp' ), $choice->display_name, $choice->user_login, self::role_names( $choice ) )
+									);
+									?>
+								</option>
+							<?php endforeach; ?>
+						</select>
+					<?php endif; ?>
 					<p>
-						<?php
-						printf(
-							/* translators: 1: approver display name, 2: approver login */
-							esc_html__( '%1$s (%2$s), you. Everything this application does will run with, and be attributed to, your account. It gets its own token, which you can revoke at any time without affecting other connections.', 'iato-mcp' ),
-							'<strong>' . esc_html( $approver->display_name ) . '</strong>',
-							esc_html( $approver->user_login )
-						);
-						?>
+						<?php esc_html_e( 'Everything this application does runs as this user: their role limits it as well as the permissions above, the posts it creates show them as author, and its changes are recorded under their name. Users who cannot edit posts and other administrators are not offered.', 'iato-mcp' ); ?>
+					</p>
+					<?php if ( $earlier_user ) : ?>
+						<p>
+							<?php
+							printf(
+								/* translators: 1: display name, 2: user login */
+								esc_html__( 'The earlier connection of this application acted as %1$s (%2$s).', 'iato-mcp' ),
+								'<strong>' . esc_html( $earlier_user->display_name ) . '</strong>',
+								esc_html( $earlier_user->user_login )
+							);
+							?>
+						</p>
+					<?php endif; ?>
+					<p>
+						<?php esc_html_e( 'The connection stops if that user is deleted, can no longer edit posts or is made an administrator, or if you are deleted or stop being an administrator. It never falls back to another account. It gets its own token, which you can revoke at any time without affecting other connections.', 'iato-mcp' ); ?>
 					</p>
 					<p>
 						<?php
@@ -1334,20 +1547,35 @@ CSS;
 	 * including the grants table itself: then nothing is known about what it was allowed.
 	 */
 	public static function earlier_preset( string $client_id, string $label ): string|false {
-		$grant = IATO_MCP_OAuth_Store::instance()->latest_grant( $client_id, $label );
-		if ( false === $grant ) {
-			return false;
+		return self::earlier_connection( $client_id, $label )['preset'];
+	}
+
+	/**
+	 * The preset and the user of the last connection this client had at this address
+	 * (1.24.0), for the consent screen. `preset` follows earlier_preset()'s rule: '' when
+	 * none is known, false when its settings are damaged or could not be read. `user_id` is
+	 * 0 when it is not known. The user is shown on the screen and never carried over.
+	 *
+	 * @return array{preset:string|false,user_id:int}
+	 */
+	public static function earlier_connection( string $client_id, string $label ): array {
+		$grants   = IATO_MCP_OAuth_Store::instance();
+		$grant_id = $grants->latest_grant( $client_id, $label );
+		if ( false === $grant_id ) {
+			return [ 'preset' => false, 'user_id' => 0 ];
 		}
-		if ( null === $grant ) {
-			return '';
+		if ( null === $grant_id ) {
+			return [ 'preset' => '', 'user_id' => 0 ];
 		}
-		$store = IATO_MCP_Connection_Store::instance();
-		$row   = $store->find( IATO_MCP_Connections::key_for_grant( $grant ) );
+		$grant   = $grants->find_grant( $grant_id );
+		$user_id = null !== $grant ? (int) $grant['user_id'] : 0;
+		$store   = IATO_MCP_Connection_Store::instance();
+		$row     = $store->find( IATO_MCP_Connections::key_for_grant( $grant_id ) );
 		if ( null === $row ) {
-			return $store->read_failed() ? false : '';
+			return [ 'preset' => $store->read_failed() ? false : '', 'user_id' => $user_id ];
 		}
 		$policy = IATO_MCP_Connection_Policy::parse( (string) $row['policy'] );
-		return is_array( $policy ) ? $policy['preset'] : false;
+		return [ 'preset' => is_array( $policy ) ? $policy['preset'] : false, 'user_id' => $user_id ];
 	}
 
 	/**
@@ -1369,6 +1597,21 @@ CSS;
 	 */
 	public static function screen_preset( string $client_id, string $label, string $redirect_uri ): string {
 		return self::preset_after( self::earlier_preset( $client_id, $label ), $redirect_uri );
+	}
+
+	/**
+	 * The preset the approval form shows as chosen (1.24.0). The first screen ($posted null)
+	 * starts on screen_preset()'s choice. A screen shown again, after the administrator
+	 * chose a user the connection may not act as, keeps the preset they chose, and one that
+	 * sent none gets what approve() would give it, DEFAULT_PRESET, never Full access.
+	 *
+	 * @param string|null $posted posted_preset() of the form sent, or null on the first screen.
+	 */
+	public static function checked_preset( ?string $posted, string $starts_on ): string {
+		if ( null === $posted ) {
+			return $starts_on;
+		}
+		return '' !== $posted ? $posted : IATO_MCP_Connection_Policy::DEFAULT_PRESET;
 	}
 
 	/** screen_preset()'s rule, given what earlier_preset() returned. */
@@ -1426,6 +1669,24 @@ CSS;
 			}
 		}
 		return $out;
+	}
+
+	/** The approval screen's text for acting_user_problem(). */
+	private static function acting_user_problem_text( string $problem ): string {
+		switch ( $problem ) {
+			case 'administrator':
+				return __( 'A connection cannot act as another administrator. Choose yourself, or a user who is not an administrator.', 'iato-mcp' );
+			case 'cannot_edit_posts':
+				return __( 'That user cannot edit posts, so the connection could do nothing as them. Choose another user.', 'iato-mcp' );
+			case 'not_recordable':
+				return self::approvers_not_recordable_text();
+			default:
+				return __( 'No such user. Check the user name and try again.', 'iato-mcp' );
+		}
+	}
+
+	private static function approvers_not_recordable_text(): string {
+		return __( 'This site\'s database could not record who approves a connection, so this connection can act only as you. Settings > IATO MCP > Diagnostics shows the table problem.', 'iato-mcp' );
 	}
 
 	// ── Helpers ───────────────────────────────────────────────────────────

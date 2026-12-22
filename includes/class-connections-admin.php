@@ -41,21 +41,25 @@ final class IATO_MCP_Connections_Admin {
 	/**
 	 * Every credential that can reach the MCP address now, with a policy or without.
 	 *
-	 * @return array<string,array{key:string,kind:string,name:string,label:string,user_id:int,since:string,last_used:string,ends:int,row:?array,policy:?array,problem:string}>
+	 * approved_by (1.24.0): for an OAuth connection, the administrator who approved it; the
+	 * user it acts as for every other one.
+	 *
+	 * @return array<string,array{key:string,kind:string,name:string,label:string,user_id:int,approved_by:int,since:string,last_used:string,ends:int,row:?array,policy:?array,problem:string}>
 	 */
 	public static function connections(): array {
 		$out = [];
-		$add = static function ( string $key, string $kind, string $name, int $user_id, string $since, string $last_used = '', string $label = '', int $ends = 0 ) use ( &$out ): void {
+		$add = static function ( string $key, string $kind, string $name, int $user_id, string $since, string $last_used = '', string $label = '', int $ends = 0, int $approved_by = 0 ) use ( &$out ): void {
 			$read        = IATO_MCP_Connections::read( $kind, $key );
 			$out[ $key ] = [
-				'key'       => $key,
-				'kind'      => $kind,
-				'name'      => $name,
-				'label'     => $label,
-				'user_id'   => $user_id,
-				'since'     => $since,
-				'last_used' => max( $last_used, (string) ( $read['row']['last_used_at'] ?? '' ) ),
-				'ends'      => $ends,
+				'key'         => $key,
+				'kind'        => $kind,
+				'name'        => $name,
+				'label'       => $label,
+				'user_id'     => $user_id,
+				'approved_by' => $approved_by > 0 ? $approved_by : $user_id,
+				'since'       => $since,
+				'last_used'   => max( $last_used, (string) ( $read['row']['last_used_at'] ?? '' ) ),
+				'ends'        => $ends,
 			] + $read;
 		};
 
@@ -69,7 +73,8 @@ final class IATO_MCP_Connections_Admin {
 				$grant['connected_at'],
 				(string) $grant['last_used_at'],
 				(string) ( $grant['label'] ?? '' ),
-				IATO_MCP_OAuth::grant_end( $grant['connected_at'] )
+				IATO_MCP_OAuth::grant_end( $grant['connected_at'] ),
+				(int) ( $grant['approved_by'] ?? 0 )
 			);
 		}
 		foreach ( IATO_MCP_Connection_Store::instance()->application_passwords() as $password ) {
@@ -82,6 +87,19 @@ final class IATO_MCP_Connections_Admin {
 			);
 		}
 		return $out;
+	}
+
+	/**
+	 * Whether the site offers a tool to connections at all (1.24.0): switched on under
+	 * General, and for the 12 IATO tools, an IATO API key set, without which they are not
+	 * registered (iato-mcp.php). The list's count uses it, so Full access shows the number
+	 * of tools a connection really gets.
+	 */
+	public static function site_offers( string $tool ): bool {
+		if ( ! IATO_MCP_Settings::is_tool_enabled( $tool ) ) {
+			return false;
+		}
+		return ! in_array( $tool, iato_mcp_bridge_tool_names(), true ) || '' !== (string) get_option( 'iato_mcp_api_key', '' );
 	}
 
 	/** The tools this policy gives, of every tool the plugin has. @return string[] */
@@ -244,30 +262,75 @@ final class IATO_MCP_Connections_Admin {
 		return '<span class="iato-badge iato-badge--' . esc_attr( $type ) . '">' . esc_html( $text ) . '</span>';
 	}
 
-	/** The user a connection acts as, escaped. */
+	/** The user a connection acts as, escaped, and who approved it when that is someone else (1.24.0). */
 	private static function user_html( array $connection ): string {
 		if ( $connection['user_id'] <= 0 ) {
 			return 'site_key' === $connection['kind'] ? esc_html__( 'No user assigned', 'iato-mcp' ) : '—';
 		}
-		$user = get_user_by( 'id', $connection['user_id'] );
+		$html     = self::one_user_html( $connection['user_id'] );
+		$approver = (int) ( $connection['approved_by'] ?? $connection['user_id'] );
+		if ( 'oauth' === $connection['kind'] && $approver !== $connection['user_id'] ) {
+			$user  = get_user_by( 'id', $connection['user_id'] );
+			$html .= $user ? ' <small>' . esc_html( IATO_MCP_OAuth::role_names( $user ) ) . '</small>' : '';
+			$by = get_user_by( 'id', $approver );
+			/* translators: %s: a user's login */
+			$html .= '<br><small>' . sprintf( esc_html__( 'approved by %s', 'iato-mcp' ), $by ? esc_html( $by->user_login ) : self::one_user_html( $approver ) ) . '</small>';
+		}
+		return $html;
+	}
+
+	private static function one_user_html( int $user_id ): string {
+		$user = get_user_by( 'id', $user_id );
 		if ( ! $user ) {
 			/* translators: %d: user ID */
-			return self::badge( 'danger', sprintf( __( 'deleted user #%d', 'iato-mcp' ), $connection['user_id'] ) );
+			return self::badge( 'danger', sprintf( __( 'deleted user #%d', 'iato-mcp' ), $user_id ) );
 		}
 		return esc_html( $user->display_name ) . ' <small>' . esc_html( $user->user_login ) . '</small>';
+	}
+
+	/**
+	 * Why an OAuth connection will be refused on its next request because of its users
+	 * (1.24.0), or '' when it will not. The refusal itself revokes it.
+	 */
+	public static function users_problem( array $connection ): string {
+		if ( 'oauth' !== $connection['kind'] ) {
+			return '';
+		}
+		$approver = (int) ( $connection['approved_by'] ?? $connection['user_id'] );
+		$state    = IATO_MCP_Auth::oauth_users_state( $connection['user_id'], $approver )['state'];
+		if ( 'ok' === $state ) {
+			return '';
+		}
+		if ( $approver === $connection['user_id'] || str_starts_with( $state, 'approver_' ) ) {
+			return 'approver_missing' === $state || 'user_missing' === $state
+				? __( 'Stops on its next request: the administrator who approved it no longer exists.', 'iato-mcp' )
+				: __( 'Stops on its next request: the administrator who approved it is no longer an administrator.', 'iato-mcp' );
+		}
+		switch ( $state ) {
+			case 'user_missing':
+				return __( 'Stops on its next request: the user it acts as no longer exists.', 'iato-mcp' );
+			case 'user_promoted':
+				return __( 'Stops on its next request: the user it acts as has been made an administrator.', 'iato-mcp' );
+			default:
+				return __( 'Stops on its next request: the user it acts as can no longer edit posts.', 'iato-mcp' );
+		}
 	}
 
 	private static function preset_html( array $connection ): string {
 		if ( null === $connection['policy'] ) {
 			return '—';
 		}
-		$tools = array_filter( self::tools_of( $connection['policy'] ), [ 'IATO_MCP_Settings', 'is_tool_enabled' ] );
+		$tools = array_filter( self::tools_of( $connection['policy'] ), [ self::class, 'site_offers' ] );
 		return esc_html( IATO_MCP_Connection_Policy::preset_label( $connection['policy']['preset'] ) ) . ' <small>'
 			/* translators: %d: number of tools */
 			. esc_html( sprintf( _n( '%d tool', '%d tools', count( $tools ), 'iato-mcp' ), count( $tools ) ) ) . '</small>';
 	}
 
 	private static function status_html( array $connection ): string {
+		$users = self::users_problem( $connection );
+		if ( '' !== $users ) {
+			return self::badge( 'danger', $users );
+		}
 		if ( null === $connection['policy'] ) {
 			return IATO_MCP_Connections::PROBLEM_NO_PRESET === $connection['problem']
 				? self::badge( 'neutral', __( 'No preset', 'iato-mcp' ) )
@@ -364,7 +427,7 @@ final class IATO_MCP_Connections_Admin {
 		if ( '' !== $preset && IATO_MCP_Connection_Policy::FULL !== $preset ) {
 			return sprintf(
 				/* translators: 1: the AI client's name, 2: a date, 3: name of a set of permissions, such as "Drafts only" */
-				__( '%1$s ends on %2$s. To keep it working, connect it again in the AI client before then. That makes a new connection. If the app connects with the same registration, the approval screen starts on %3$s, this connection\'s preset. Otherwise it starts on Full access for Claude and ChatGPT and on Drafts only for other apps. Under Drafts only or Publish and lock, the new connection cannot edit the posts this one created.', 'iato-mcp' ),
+				__( '%1$s ends on %2$s. To keep it working, connect it again in the AI client before then. That makes a new connection, which acts as you unless you choose another user when you approve it. If the app connects with the same registration, the approval screen starts on %3$s, this connection\'s preset. Otherwise it starts on Full access for Claude and ChatGPT and on Drafts only for other apps. Under Drafts only or Publish and lock, the new connection cannot edit the posts this one created.', 'iato-mcp' ),
 				$name,
 				self::date( $connection['ends'] ),
 				IATO_MCP_Connection_Policy::preset_label( $preset )
@@ -372,7 +435,7 @@ final class IATO_MCP_Connections_Admin {
 		}
 		return sprintf(
 			/* translators: 1: the AI client's name, 2: a date */
-			__( '%1$s ends on %2$s. To keep it working, connect it again in the AI client before then. That makes a new connection. For Claude and ChatGPT the approval screen starts on Full access, and other apps start on Drafts only until you choose. Under Drafts only or Publish and lock, the new connection cannot edit the posts this one created.', 'iato-mcp' ),
+			__( '%1$s ends on %2$s. To keep it working, connect it again in the AI client before then. That makes a new connection, which acts as you unless you choose another user when you approve it. For Claude and ChatGPT the approval screen starts on Full access, and other apps start on Drafts only until you choose. Under Drafts only or Publish and lock, the new connection cannot edit the posts this one created.', 'iato-mcp' ),
 			$name,
 			self::date( $connection['ends'] )
 		);
@@ -431,7 +494,7 @@ final class IATO_MCP_Connections_Admin {
 
 			<div class="iato-config-section">
 				<h3 class="iato-config-title"><?php esc_html_e( 'Scheduled agents in Claude', 'iato-mcp' ); ?></h3>
-				<p class="iato-hint"><?php esc_html_e( 'Add a custom connector in Claude at this address. On the approval screen, choose Drafts only or Publish and lock, then give your scheduled tasks that connector.', 'iato-mcp' ); ?></p>
+				<p class="iato-hint"><?php esc_html_e( 'Add a custom connector in Claude at this address. On the approval screen, choose Drafts only or Publish and lock, and the WordPress user it acts as: a user of its own for the agent, such as an Author, so its posts show that user as their author and the user\'s role limits it as well as the preset. Then give your scheduled tasks that connector.', 'iato-mcp' ); ?></p>
 				<div class="iato-code-block" style="margin-top:10px;">
 					<code id="iato-address-plain"><?php echo esc_html( $base ); ?></code>
 					<button type="button" class="iato-copy-btn" data-target="iato-address-plain" title="<?php esc_attr_e( 'Copy', 'iato-mcp' ); ?>"><span class="dashicons dashicons-clipboard"></span></button>
@@ -698,6 +761,8 @@ final class IATO_MCP_Connections_Admin {
 				<?php endif; ?>
 				<?php if ( '' === $reason && ! IATO_MCP_Settings::is_tool_enabled( $tool ) ) : ?>
 					<span class="iato-tool-desc"><strong><?php esc_html_e( 'Off for the whole site, under General.', 'iato-mcp' ); ?></strong></span>
+				<?php elseif ( '' === $reason && ! self::site_offers( $tool ) ) : ?>
+					<span class="iato-tool-desc"><strong><?php esc_html_e( 'Needs an IATO API key, under General.', 'iato-mcp' ); ?></strong></span>
 				<?php endif; ?>
 			</span>
 		</label>

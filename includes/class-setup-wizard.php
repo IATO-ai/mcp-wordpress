@@ -156,7 +156,7 @@ class IATO_MCP_Setup_Wizard {
 				</h2>
 				<p class="iato-method-subhead"><?php esc_html_e( 'No credentials required — OAuth handles the handshake.', 'iato-mcp' ); ?></p>
 				<p>
-					<?php esc_html_e( 'In Claude, click Add Connector, paste the URL above, and click Connect. You will be redirected to your WordPress site, where you choose what the connection may do and approve it. Done.', 'iato-mcp' ); ?>
+					<?php esc_html_e( 'In Claude, add a custom connector, paste the URL above, choose Continue, then Add. You will be redirected to your WordPress site, where you choose what the connection may do and the WordPress user it acts as, and approve it. Done.', 'iato-mcp' ); ?>
 				</p>
 				<p>
 					<?php

@@ -62,6 +62,28 @@ final class ConnectionsAdminTest extends TestCase {
 		}
 	}
 
+	public function test_the_count_leaves_out_the_iato_tools_without_an_api_key(): void {
+		require_once IATO_MCP_DIR . 'includes/tools-selection.php';
+		if ( ! function_exists( '_n' ) ) {
+			function _n( string $single, string $plural, int $n, string $domain = 'default' ): string { // phpcs:ignore
+				return 1 === $n ? $single : $plural;
+			}
+		}
+		$count = static function ( string $preset ): int {
+			$html = ( new ReflectionMethod( IATO_MCP_Connections_Admin::class, 'preset_html' ) )->invoke( null, [ 'policy' => IATO_MCP_Connection_Policy::make( $preset ) ] );
+			return preg_match( '/(\d+) tools?/', $html, $m ) ? (int) $m[1] : -1;
+		};
+		$bridge = iato_mcp_bridge_tool_names();
+		$this->assertCount( 12, $bridge );
+		$this->assertFalse( IATO_MCP_Connections_Admin::site_offers( 'get_iato_sitemap' ), 'no key' );
+		$this->assertTrue( IATO_MCP_Connections_Admin::site_offers( 'get_post' ) );
+		$without = $count( 'full' );
+
+		IATO_Test_Abilities_State::$options['iato_mcp_api_key'] = 'key';
+		$this->assertTrue( IATO_MCP_Connections_Admin::site_offers( 'get_iato_sitemap' ), 'with a key' );
+		$this->assertSame( $without + 12, $count( 'full' ), 'Full access counts the 12 IATO tools only with a key' );
+	}
+
 	public function test_the_warning_says_what_the_approval_screen_will_start_on(): void {
 		require_once __DIR__ . '/stubs-connection-policy.php'; // wp_date()
 		$warn = static fn( ?array $policy ): string => ( new ReflectionMethod( IATO_MCP_Connections_Admin::class, 'end_warning' ) )->invoke( null, [ 'name' => 'Claude', 'label' => '', 'ends' => 1800000000, 'policy' => $policy ] );
@@ -96,5 +118,42 @@ final class ConnectionsAdminTest extends TestCase {
 		$this->assertSame( [ 'Claude', 'agent', 'publish_and_lock' ], [ $list['oauth:g1']['name'], $list['oauth:g1']['label'], $list['oauth:g1']['policy']['preset'] ] );
 		$this->assertEqualsWithDelta( time() + 180 * 86400, $list['oauth:g1']['ends'], 5 );
 		$this->assertSame( [ 'Phone', 'no_preset', 0, '' ], [ $list['app:abc']['name'], $list['app:abc']['problem'], $list['app:abc']['ends'], $list['app:abc']['last_used'] ], 'use elsewhere is not use here' );
+		$this->assertSame( 1, $list['oauth:g1']['approved_by'], 'acts as its approver' );
+		$this->assertSame( 5, $list['app:abc']['approved_by'] );
+	}
+
+	public function test_a_connection_for_another_user_names_its_approver(): void {
+		$store = IATO_Test_Connection_Store::install( false );
+		$oauth = IATO_Test_OAuth_Store::install();
+		IATO_MCP_OAuth::register_response( [ 'client_name' => 'Claude', 'redirect_uris' => [ 'https://claude.ai/cb' ] ], '203.0.113.9', time() );
+		$client = array_key_first( $oauth->clients );
+		$now    = IATO_MCP_OAuth::ts( time() );
+		$oauth->insert_grant( [ 'grant_id' => 'g2', 'client_id' => $client, 'user_id' => 5, 'approved_by' => 1, 'redirect_uri' => 'x', 'granted_at' => $now ] );
+		$oauth->insert_token( [ 'kind' => 'refresh', 'token_hash' => 'h2', 'grant_id' => 'g2', 'client_id' => $client, 'user_id' => 5, 'created_at' => $now, 'expires_at' => IATO_MCP_OAuth::ts( time() + 86400 ) ] );
+		$store->rows = [ 'oauth:g2' => IATO_Test_Connection_Store::row( 'oauth:g2', 'oauth', 5, IATO_MCP_Connection_Policy::make( 'drafts_only' ) ) ];
+		$list = IATO_MCP_Connections_Admin::connections();
+		$this->assertSame( [ 5, 1 ], [ $list['oauth:g2']['user_id'], $list['oauth:g2']['approved_by'] ] );
+	}
+
+	public function test_a_connection_that_will_stop_says_why(): void {
+		IATO_Test_Auth_State::$users = [
+			1 => [ 'login' => 'admin', 'caps' => [ 'read' => true, 'edit_posts' => true, 'manage_options' => true ], 'exists' => true ],
+			5 => [ 'login' => 'author', 'caps' => [ 'read' => true, 'edit_posts' => true ], 'exists' => true ],
+		];
+		$problem = static fn( string $kind, int $user, int $approver ): string => IATO_MCP_Connections_Admin::users_problem( [ 'kind' => $kind, 'user_id' => $user, 'approved_by' => $approver ] );
+		$this->assertSame( '', $problem( 'oauth', 1, 1 ) );
+		$this->assertSame( '', $problem( 'oauth', 5, 1 ) );
+		$this->assertSame( '', $problem( 'app', 42, 42 ), 'only OAuth connections are checked here' );
+		$this->assertStringContainsString( 'the user it acts as no longer exists', $problem( 'oauth', 42, 1 ) );
+		$this->assertStringContainsString( 'the administrator who approved it no longer exists', $problem( 'oauth', 5, 42 ) );
+		$this->assertStringContainsString( 'the administrator who approved it no longer exists', $problem( 'oauth', 42, 42 ) );
+		$this->assertStringContainsString( 'is no longer an administrator', $problem( 'oauth', 1, 5 ) );
+		$this->assertStringContainsString( 'is no longer an administrator', $problem( 'oauth', 5, 5 ), 'acting as itself, an author never qualified' );
+		IATO_Test_Auth_State::$users[5]['caps']['manage_options'] = true;
+		$this->assertStringContainsString( 'the user it acts as has been made an administrator', $problem( 'oauth', 5, 1 ) );
+		IATO_Test_Auth_State::$users[5]['caps']['manage_options'] = false;
+		IATO_Test_Auth_State::$users[5]['caps']['edit_posts'] = false;
+		$this->assertStringContainsString( 'the user it acts as can no longer edit posts', $problem( 'oauth', 5, 1 ) );
+		$this->assertStringStartsWith( 'Stops on its next request', $problem( 'oauth', 5, 1 ) );
 	}
 }

@@ -53,12 +53,12 @@ final class AuthOAuthTokenTest extends TestCase {
 	}
 
 	/** Insert a grant (access + refresh) and return the raw access token. */
-	private function issue( int $user_id = 1, int $expires_in = 3600, string $grant_id = 'a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1' ): string {
+	private function issue( int $user_id = 1, int $expires_in = 3600, string $grant_id = 'a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1', int $approved_by = 0 ): string {
 		$access  = IATO_MCP_Auth::OAUTH_ACCESS_PREFIX . IATO_MCP_OAuth::random_string( 32 );
 		$refresh = IATO_MCP_Auth::OAUTH_REFRESH_PREFIX . IATO_MCP_OAuth::random_string( 32 );
 		$base    = [ 'grant_id' => $grant_id, 'client_id' => 'client-x', 'user_id' => $user_id, 'created_at' => IATO_MCP_OAuth::ts( time() ) ];
 		if ( null === $this->store->find_grant( $grant_id ) ) {
-			$this->store->insert_grant( [ 'grant_id' => $grant_id, 'client_id' => 'client-x', 'user_id' => $user_id, 'redirect_uri' => 'https://claude.ai/cb', 'granted_at' => IATO_MCP_OAuth::ts( time() ) ] );
+			$this->store->insert_grant( [ 'grant_id' => $grant_id, 'client_id' => 'client-x', 'user_id' => $user_id, 'approved_by' => $approved_by > 0 ? $approved_by : $user_id, 'redirect_uri' => 'https://claude.ai/cb', 'granted_at' => IATO_MCP_OAuth::ts( time() ) ] );
 		}
 		$this->store->insert_token( $base + [ 'kind' => 'access', 'token_hash' => IATO_MCP_OAuth::hash_token( $access ), 'expires_at' => IATO_MCP_OAuth::ts( time() + $expires_in ) ] );
 		$this->store->insert_token( $base + [ 'kind' => 'refresh', 'token_hash' => IATO_MCP_OAuth::hash_token( $refresh ), 'expires_at' => IATO_MCP_OAuth::ts( time() + 86400 ) ] );
@@ -171,6 +171,85 @@ final class AuthOAuthTokenTest extends TestCase {
 		$this->assertNotNull( $this->store->row_for( $token )['revoked_at'] );
 		$this->assertSame( 'iato_mcp_token_user_demoted', IATO_Test_Auth_State::$call_log[0]['error_code'] );
 		$this->assertSame( [], IATO_Test_Auth_State::$set_current_user_calls );
+	}
+
+	public function test_a_token_for_another_user_runs_as_that_user(): void {
+		$token = $this->issue( 5, 3600, 'a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1', 1 );
+		$this->assertTrue( IATO_MCP_Auth::authenticate( self::bearer( $token ) ) );
+		$this->assertSame( [ 5 ], IATO_Test_Auth_State::$set_current_user_calls, 'the editor, not the approver' );
+		$this->assertSame( 5, get_current_user_id() );
+		$this->assertTrue( IATO_MCP_Auth::require_cap( 'edit_posts' ) );
+		$this->assertInstanceOf( WP_Error::class, IATO_MCP_Auth::require_cap( 'manage_options' ), 'nothing of the approver\'s' );
+		$this->assertSame( [ 'kind' => 'oauth', 'user_id' => 5, 'client_id' => 'client-x', 'grant_id' => 'a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1', 'approved_by' => 1 ], IATO_MCP_Auth::credential() );
+		$this->assertSame( [], IATO_Test_Auth_State::$call_log );
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider( 'stopped_connections' )]
+	public function test_a_connection_for_another_user_stops_without_falling_back( string $state, int $user, int $approver, string $words ): void {
+		IATO_Test_Auth_State::$users[2] = [ 'login' => 'second-admin', 'caps' => [ 'read' => true, 'edit_posts' => true, 'manage_options' => true ], 'exists' => true ];
+		switch ( $state ) {
+			case 'user_demoted':
+				IATO_Test_Auth_State::$users[5]['caps']['edit_posts'] = false;
+				break;
+			case 'approver_demoted':
+				IATO_Test_Auth_State::$users[2]['caps']['manage_options'] = false;
+				break;
+			case 'approver_missing':
+				IATO_Test_Auth_State::$users[2]['exists'] = false;
+				break;
+			case 'user_promoted':
+				IATO_Test_Auth_State::$users[5]['caps']['manage_options'] = true;
+				break;
+		}
+		$token = $this->issue( $user, 3600, 'a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1', $approver );
+		$err   = IATO_MCP_Auth::authenticate( self::bearer( $token ) );
+		$this->assertInstanceOf( WP_Error::class, $err );
+		$this->assertSame( 401, $err->get_error_data()['status'] );
+		$this->assertStringContainsString( $words, $err->get_error_message() );
+		$this->assertStringContainsString( 'must approve it again', $err->get_error_message() );
+		$this->assertSame( [], IATO_Test_Auth_State::$set_current_user_calls, 'no user is set: neither the approver nor anyone else' );
+		$this->assertSame( [], IATO_MCP_Auth::credential() );
+		$this->assertInstanceOf( WP_Error::class, IATO_MCP_Auth::require_cap( 'read' ) );
+		$this->assertSame( $state, $this->store->find_grant( 'a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1' )['revoked_reason'] );
+		foreach ( $this->store->tokens as $t ) {
+			$this->assertNotNull( $t['revoked_at'], 'both rows of the grant revoked' );
+		}
+		$this->assertSame( 'iato_mcp_token_' . $state, IATO_Test_Auth_State::$call_log[0]['error_code'] );
+
+		// Restoring the user afterwards does not bring the connection back.
+		IATO_Test_Auth_State::$users[5]['caps']['edit_posts']     = true;
+		IATO_Test_Auth_State::$users[5]['caps']['manage_options'] = false;
+		IATO_Test_Auth_State::$users[2]['caps']['manage_options'] = true;
+		IATO_Test_Auth_State::$users[2]['exists']                 = true;
+		$this->reset_auth_statics();
+		$this->assertInstanceOf( WP_Error::class, IATO_MCP_Auth::authenticate( self::bearer( $token ) ) );
+	}
+
+	public static function stopped_connections(): array {
+		return [
+			'the user it acts as can no longer edit posts' => [ 'user_demoted', 5, 2, 'acts as (editor) can no longer edit posts' ],
+			'the user it acts as is gone'                  => [ 'user_missing', 42, 2, 'acts as no longer exists' ],
+			'the approver is no longer an administrator'   => [ 'approver_demoted', 5, 2, 'administrator who approved this connection (second-admin)' ],
+			'the approver is gone'                         => [ 'approver_missing', 5, 2, 'administrator who approved this connection no longer exists' ],
+			'the user it acts as is made an administrator' => [ 'user_promoted', 5, 2, 'acts as (editor) has been made an administrator' ],
+		];
+	}
+
+	public function test_users_state_for_each_pair(): void {
+		IATO_Test_Auth_State::$users[6] = [ 'login' => 'subscriber', 'caps' => [ 'read' => true ], 'exists' => true ];
+		$state = static fn( int $user, int $approver ): string => IATO_MCP_Auth::oauth_users_state( $user, $approver )['state'];
+		$this->assertSame( 'ok', $state( 1, 1 ) );
+		$this->assertSame( 'ok', $state( 1, 0 ), 'no approver recorded: the user approved it' );
+		$this->assertSame( 'ok', $state( 5, 1 ) );
+		$this->assertSame( 'user_demoted', $state( 5, 5 ), 'acting as itself, an editor must still be an administrator' );
+		$this->assertSame( 'user_demoted', $state( 6, 1 ) );
+		$this->assertSame( 'user_missing', $state( 42, 1 ) );
+		$this->assertSame( 'user_missing', $state( 42, 42 ) );
+		$this->assertSame( 'approver_demoted', $state( 1, 5 ) );
+		$this->assertSame( 'approver_missing', $state( 5, 42 ) );
+		IATO_Test_Auth_State::$users[5]['caps']['manage_options'] = true;
+		$this->assertSame( 'user_promoted', $state( 5, 1 ) );
+		$this->assertSame( 'ok', $state( 5, 5 ), 'acting as itself, an administrator is fine' );
 	}
 
 	public function test_site_key_and_refresh_prefix_follow_the_site_key_path(): void {

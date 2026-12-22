@@ -25,7 +25,7 @@ class IATO_MCP_Schema {
 	public const OPTION = 'iato_mcp_schema_version';
 
 	/** The schema version this code expects. Bump when adding a step. */
-	public const VERSION = 8;
+	public const VERSION = 9;
 
 	/** Option describing a table problem. It exists only while there is one. */
 	public const HEALTH_OPTION = 'iato_mcp_schema_health';
@@ -68,6 +68,7 @@ class IATO_MCP_Schema {
 			6 => [ self::class, 'step_element_cache_refresh' ],
 			7 => [ self::class, 'step_repair_tables' ],
 			8 => [ self::class, 'step_connections' ],
+			9 => [ self::class, 'step_oauth_approvers' ],
 		];
 	}
 
@@ -214,6 +215,17 @@ class IATO_MCP_Schema {
 	public static function step_connections(): void {
 		self::repair();
 		IATO_MCP_Connections::seed_or_wait();
+	}
+
+	/**
+	 * 1.24.0: the grants table's approved_by, the administrator who approved a connection
+	 * that may act as another user, filled in for every grant there is (each acted as its
+	 * approver). Without the column, connections keep acting as their approver, and one
+	 * that would act as another user is not recorded (IATO_MCP_OAuth_Store::insert_grant()).
+	 */
+	public static function step_oauth_approvers(): void {
+		self::repair();
+		IATO_MCP_OAuth_Store::backfill_approvers();
 	}
 
 	// ── Table health ─────────────────────────────────────────────────────

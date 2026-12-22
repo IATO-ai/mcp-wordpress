@@ -4,7 +4,7 @@ Tags: mcp, ai, claude, elementor, seo
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.23.1
+Stable tag: 1.24.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -90,7 +90,7 @@ The plugin has 65 WordPress tools. 58 are on when you install it. The 7 page ass
 * Content written through MCP is filtered whatever the user's role, and each response says what was removed (`sanitized_report`).
 * Page caches are purged after each change. The response names any cache the plugin cannot reach, such as Cloudflare.
 * Each AI connection has its own permissions. An administrator can limit one to reading, to drafts, or to publishing posts it cannot change afterwards, and can pause it. The plugin checks this on every call, whatever the AI client or a prompt says.
-* Each OAuth connection gets its own expiring token, acts as the administrator who approved it, and can be revoked on its own.
+* Each OAuth connection gets its own expiring token, acts as the WordPress user chosen when it was approved (by default the administrator who approved it), and can be revoked on its own.
 
 **With an [IATO account](https://iato.ai): 12 more tools, for administrators**
 
@@ -204,7 +204,7 @@ For Claude and ChatGPT, the approval screen starts on Full access, so your AI ca
 
 There are three ways to connect, all to the same endpoint, `/wp-json/iato-mcp/v1/message`:
 
-* **OAuth 2.1 (recommended).** Claude's "Add custom connector" flow uses it. An administrator approves the connection on your site. Each connection gets its own expiring token, acts as the administrator who approved it, and can be revoked on its own under Settings > IATO MCP > Connections. It ends after 180 days, and the Connections tab warns you two weeks before.
+* **OAuth 2.1 (recommended).** Claude's "Add custom connector" flow uses it. An administrator approves the connection on your site. Each connection gets its own expiring token, acts as the WordPress user chosen when it was approved (by default the administrator who approved it), and can be revoked on its own under Settings > IATO MCP > Connections. It ends after 180 days, and the Connections tab warns you two weeks before.
 * **Application Password.** For clients that use a config file or plain HTTP. Requests act as the WordPress user the password belongs to, who needs at least the `edit_posts` capability, and each tool checks that user's permissions. A new password has no access until an administrator chooses its permissions under Settings > IATO MCP > Connections. Revoke the password under Users > Profile.
 * **Site API key (Bearer token).** The plugin generates it on activation and shows it under Settings > IATO MCP. The IATO platform's integrations use it, and so can HTTP clients you configure yourself. Requests act as the administrator assigned as the key's owner. Regenerate the key to cut off everything that uses it.
 
@@ -265,7 +265,7 @@ This limits the damage a scheduled agent can do when a page it reads tricks it. 
 
 = How should I connect a scheduled agent? =
 
-Give Claude one connector to the site, a restricted one. In Claude, add a custom connector at the plain address, such as `https://example.com/wp-json/iato-mcp/v1/message`, choose Drafts only or Publish and lock when you approve it, and give your scheduled tasks that connector. For your own full access, use a client that can send a fixed Authorization header, such as Claude Code or Cursor, with an Application Password, or work in wp-admin. That avoids two connectors to one site in Claude.
+Give Claude one connector to the site, a restricted one. Make a WordPress user for the agent, for example with the Author role. In Claude, add a custom connector at the plain address, such as `https://example.com/wp-json/iato-mcp/v1/message`. When you approve it, choose Drafts only or Publish and lock, and choose that user for it to act as. Give your scheduled tasks that connector. Its posts then show that user as author, and the role limits it as well as the preset. For your own full access, use a client that can send a fixed Authorization header, such as Claude Code or Cursor, with an Application Password, or work in wp-admin. That avoids two connectors to one site in Claude.
 
 An agent that runs on a client that sends a fixed header can use an Application Password too. Make it for a WordPress user of its own and choose a restricted preset for it.
 
@@ -288,6 +288,14 @@ Images over about 3 KB are sent in pieces with `media_upload_start`, `media_uplo
 7. Page assets: page CSS and fonts, live preview links and page scripts waiting for approval, with buttons to remove or revoke them
 
 == Changelog ==
+
+= 1.24.0 =
+* New: When you approve an OAuth connection, choose the WordPress user it acts as: yourself, as before, or a user who can edit posts and is not an administrator, such as an Author made for a scheduled agent. The user's role limits the connection as well as its permissions, its posts show that user as author, and its changes are recorded under that user. Other administrators and users who cannot edit posts are not offered.
+* New: A connection that acts as another user stops if that user is deleted, can no longer edit posts or is made an administrator, or if the administrator who approved it is deleted or stops being an administrator. It never falls back to another account: an administrator approves it again.
+* New: The Connections tab and the Connected OAuth clients card show the user a connection acts as and who approved it, and warn when one will stop on its next request.
+* Changed: Connections approved before the update keep acting as the administrator who approved them.
+* Changed: The setup wizard and the Settings page give Claude's current steps: add a custom connector, paste the URL, choose Continue, then Add.
+* Fix: Without an IATO API key, the Connections tab no longer counts the 12 IATO tools in a connection's number of tools. A connection cannot use them until a key is set.
 
 = 1.23.1 =
 * Changed: For Claude and ChatGPT, the approval screen starts on Full access, so your AI can edit pages, menus and SEO right away. Choose Drafts only or Read only to limit it. Other apps start on Drafts only until you choose. The screen goes by where the app sends you back after you approve it (exactly claude.ai, claude.com or chatgpt.com over https, with no subdomain or port), never by the name the app gives itself. Developers can change the list with the `iato_mcp_oauth_full_access_hosts` filter.
@@ -409,30 +417,13 @@ Images over about 3 KB are sent in pieces with `media_upload_start`, `media_uplo
 * Fix: On a post with Elementor off, `update_post` no longer says a content edit will not reach visitors.
 * Fix: The result of Save Settings now appears next to the button. It appeared at the top of a long page, out of sight, and a failed save looked the same as a successful one.
 
-= 1.16.0 =
-* Security: Hardened which stored data a post meta write can reach, and how a rollback treats stored data. Update recommended.
-* Change: update_post_meta refuses a key the database would read as a different key already stored on the post or, for a key new to the post, as another spelling stored on the site (meta_key_mismatch). A new key with spaces or characters outside ASCII needs force. A key over 255 characters is refused (meta_key_too_long); nothing was stored before, though the response said it was.
-* Fix: Changing a page's title, status, slug or excerpt with update_post no longer removes iframes and scripts from content the call did not mention. Rolling back a post field now restores it as it was stored; the same filter used to remove them from the restored value, and rollback still reported success.
-* Fix: An Elementor element tree that would crash the page for visitors, such as a JSON object or an element with no elType, is refused with elementor_invalid_tree. It used to be stored and reported as a success.
-* Fix: A revision's ID can no longer be used as a write target (revision_target). WordPress sent the change to the parent post, past the checks made on it.
-* Fix: Rolling back an Elementor write on a page with no elements yet now restores the content visitors saw, also when Elementor's flag was on.
-* Fix: Rolling back "Elementor turned off" after the page was edited is now a conflict, because turning it back on would hide that edit.
-* Fix: update_seo_data, and its rollback, no longer damage SEO plugin variables such as %%category%% and %%date%%, or encoded characters in a canonical URL when it is read.
-* Fix: A widget that fails while rendering can no longer corrupt the response of the tool call, which lost the change_id of a write that had happened.
-* Fix: A write could return a change_id that was never saved, so rollback could not find it. This happened on healthy sites when a meta key was longer than 100 characters, and when a database column was missing. Long keys now save. If an undo record really cannot be saved, the response says so, with no change_id, and Diagnostics shows it.
-* Fix: Elementor writes no longer overwrite the content of a page sent "Back to WordPress Editor". They are refused unless update_elementor_data is called with activate_builder: true, and rollback then restores the content, the setting and the old layout. get_page_builder reports these pages with elementor_tree_present.
-* Fix: A new page given a layout with update_elementor_data now renders as an Elementor page.
-* Fix: Rolling back an Elementor change now also updates post_content, which search and feeds read.
-* Fix: A stripped style or script no longer leaves its CSS or code on the page as visible text (WordPress 6.5 or later).
-* Change: The inline style block setting checks CSS more strictly. An independent review, with Chrome, found ways past the old check to load files from other sites. A style block is now dropped whole if its text names another site, including in a // comment or an attribute selector, and a url() pointing at this site needs a path.
-* New: create_post, update_post, update_seo_data, assign_term, create_term, update_term and delete_term now honour dry_run. They used to ignore it and really write. A tool with no dry run now refuses the flag with dry_run_unsupported instead of running.
-* Fix: delete_term no longer reports the default category as deleted when used with a key that has no owner.
-* New: Diagnostics shows database table problems and undo records that could not be saved. Table problems are retried automatically.
-
 = Earlier releases =
-The changes in 1.15.1 and earlier are in [changelog.txt](https://plugins.trac.wordpress.org/browser/iato-mcp/trunk/changelog.txt).
+The changes in 1.16.0 and earlier are in [changelog.txt](https://plugins.trac.wordpress.org/browser/iato-mcp/trunk/changelog.txt).
 
 == Upgrade Notice ==
+
+= 1.24.0 =
+An OAuth connection can now act as a WordPress user you choose when you approve it, such as an Author for a scheduled agent. Existing connections keep acting as the administrator who approved them.
 
 = 1.23.1 =
 The OAuth approval screen now starts on Full access for Claude and ChatGPT, and on Drafts only for other apps. Existing connections keep their permissions. Refusals now name the connection's preset and where to change it.

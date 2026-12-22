@@ -99,9 +99,11 @@ class IATO_MCP_Auth {
 	/**
 	 * Which credential authenticated the request:
 	 * kind: site_key | oauth | application_password; user_id; for oauth also
-	 * client_id and grant_id. Empty until authenticate() succeeds.
+	 * client_id and grant_id, and approved_by when the connection acts as a user
+	 * other than the administrator who approved it (1.24.0). Empty until
+	 * authenticate() succeeds.
 	 *
-	 * @var array{kind?:string,user_id?:int,client_id?:string,grant_id?:string}
+	 * @var array{kind?:string,user_id?:int,client_id?:string,grant_id?:string,approved_by?:int}
 	 */
 	private static array $credential = [];
 
@@ -124,7 +126,7 @@ class IATO_MCP_Auth {
 		return self::$unfiltered_html_allowed;
 	}
 
-	/** @return array{kind?:string,user_id?:int,client_id?:string,grant_id?:string} */
+	/** @return array{kind?:string,user_id?:int,client_id?:string,grant_id?:string,approved_by?:int} */
 	public static function credential(): array {
 		return self::$credential;
 	}
@@ -151,6 +153,45 @@ class IATO_MCP_Auth {
 			return [ 'state' => 'demoted', 'user' => $user ];
 		}
 		return [ 'state' => 'ok', 'user' => $user ];
+	}
+
+	/**
+	 * May an OAuth connection still run (1.24.0)? It acts as $user_id, which an
+	 * administrator chose when approving it, and stops when either of them is gone: the
+	 * approver must still exist and hold manage_options, and the user it acts as must still
+	 * exist and hold edit_posts, the baseline for every MCP credential, and not have become an
+	 * administrator, which the approval screen never offers: the connection would gain what
+	 * nobody approved. When they are the same user (every connection made before 1.24.0, and
+	 * the default), that user must still be an administrator, as before. Nothing ever falls
+	 * back to the approver.
+	 *
+	 * @return array{state:'ok'|'user_missing'|'user_demoted'|'user_promoted'|'approver_missing'|'approver_demoted',user:?WP_User,approver:?WP_User}
+	 *         state is also the grant's revoked_reason when it is not ok.
+	 */
+	public static function oauth_users_state( int $user_id, int $approver_id ): array {
+		$approver_id = $approver_id > 0 ? $approver_id : $user_id;
+		$admin       = self::administrator_state( $approver_id );
+		if ( $approver_id === $user_id ) {
+			return [
+				'state'    => 'ok' === $admin['state'] ? 'ok' : 'user_' . $admin['state'],
+				'user'     => $admin['user'],
+				'approver' => $admin['user'],
+			];
+		}
+		if ( 'ok' !== $admin['state'] ) {
+			return [ 'state' => 'approver_' . $admin['state'], 'user' => null, 'approver' => $admin['user'] ];
+		}
+		$user = $user_id > 0 ? get_user_by( 'id', $user_id ) : false;
+		if ( ! $user || ! $user->exists() ) {
+			return [ 'state' => 'user_missing', 'user' => null, 'approver' => $admin['user'] ];
+		}
+		if ( ! user_can( $user, 'edit_posts' ) ) {
+			return [ 'state' => 'user_demoted', 'user' => $user, 'approver' => $admin['user'] ];
+		}
+		if ( user_can( $user, self::OWNER_CAP ) ) {
+			return [ 'state' => 'user_promoted', 'user' => $user, 'approver' => $admin['user'] ];
+		}
+		return [ 'state' => 'ok', 'user' => $user, 'approver' => $admin['user'] ];
 	}
 
 	// ── Key owner ─────────────────────────────────────────────────────────
@@ -478,8 +519,8 @@ class IATO_MCP_Auth {
 	}
 
 	/**
-	 * Run the rest of the request as an administrator (bound site key or
-	 * OAuth token). Denies unfiltered_html before the user switch so
+	 * Run the rest of the request as the key's owner or the user an OAuth
+	 * connection acts as. Denies unfiltered_html before the user switch so
 	 * kses_init() (which re-runs on set_current_user) keeps WordPress'
 	 * content filters on, exactly as they were for user 0.
 	 */
@@ -492,8 +533,9 @@ class IATO_MCP_Auth {
 
 	/**
 	 * OAuth access token path (1.13.0). The token row must be an unexpired,
-	 * unrevoked access token and its approving user must still be an
-	 * administrator. Every refusal is a 401 so a well-behaved client tries
+	 * unrevoked access token, its approving user must still be an
+	 * administrator, and the user it acts as must still be able to edit posts
+	 * (1.24.0, oauth_users_state()). Every refusal is a 401 so a well-behaved client tries
 	 * its refresh token, which fails with invalid_grant for a dead grant and
 	 * sends the user back to consent.
 	 */
@@ -550,27 +592,18 @@ class IATO_MCP_Auth {
 			);
 		}
 
-		$user_id = (int) $row['user_id'];
-		$admin   = self::administrator_state( $user_id );
-		$args    = [ 'client_id' => (string) $row['client_id'], 'grant_id' => (string) $row['grant_id'] ];
-		if ( 'ok' !== $admin['state'] ) {
-			IATO_MCP_OAuth_Store::instance()->revoke_grant( (string) $row['grant_id'], $ts, 'user_' . $admin['state'] );
+		$user_id  = (int) $row['user_id'];
+		$approver = IATO_MCP_OAuth_Store::approver_of( $row );
+		$users    = self::oauth_users_state( $user_id, $approver );
+		$args     = [ 'client_id' => (string) $row['client_id'], 'grant_id' => (string) $row['grant_id'] ];
+		if ( 'ok' !== $users['state'] ) {
+			IATO_MCP_OAuth_Store::instance()->revoke_grant( (string) $row['grant_id'], $ts, $users['state'] );
 			self::$oauth_token_cache[ $hash ]['revoked_at'] = $ts;
-			if ( 'missing' === $admin['state'] ) {
-				$message = __( 'The WordPress user who approved this connection no longer exists. The connection has been revoked; an administrator must approve it again.', 'iato-mcp' );
-				return $refuse( $message, $user_id, 'iato_mcp_token_user_missing', $args );
-			}
-			$message = sprintf(
-				/* translators: 1: user login, 2: capability name */
-				__( 'The WordPress user who approved this connection (%1$s) no longer has the %2$s capability. The connection has been revoked; an administrator must approve it again.', 'iato-mcp' ),
-				$admin['user']->user_login,
-				self::OWNER_CAP
-			);
-			return $refuse( $message, $user_id, 'iato_mcp_token_user_demoted', $args );
+			return $refuse( self::oauth_users_message( $users, $user_id === $approver ), $user_id, 'iato_mcp_token_' . $users['state'], $args );
 		}
 
-		self::run_as( $admin['user'] );
-		self::$credential = [ 'kind' => 'oauth', 'user_id' => $user_id ] + $args;
+		self::run_as( $users['user'] );
+		self::$credential = [ 'kind' => 'oauth', 'user_id' => $user_id ] + $args + ( $approver !== $user_id ? [ 'approved_by' => $approver ] : [] );
 		IATO_MCP_Connections::identify( 'oauth', $user_id, IATO_MCP_Connections::key_for_grant( $args['grant_id'] ) );
 
 		// "Last used" for the Settings screen, written at most once a minute.
@@ -580,6 +613,36 @@ class IATO_MCP_Auth {
 			self::$oauth_token_cache[ $hash ]['last_used_at'] = $ts;
 		}
 		return true;
+	}
+
+	/**
+	 * Why an OAuth connection stopped, for the 401 (1.24.0).
+	 *
+	 * @param array{state:string,user:?WP_User,approver:?WP_User} $users oauth_users_state()
+	 * @param bool $same The connection acted as the administrator who approved it.
+	 */
+	public static function oauth_users_message( array $users, bool $same ): string {
+		$revoked = ' ' . __( 'The connection has been revoked; an administrator must approve it again.', 'iato-mcp' );
+		switch ( $same ? 'same_' . $users['state'] : $users['state'] ) {
+			case 'same_user_missing':
+				return __( 'The WordPress user who approved this connection no longer exists.', 'iato-mcp' ) . $revoked;
+			case 'same_user_demoted':
+				/* translators: 1: user login, 2: capability name */
+				return sprintf( __( 'The WordPress user who approved this connection (%1$s) no longer has the %2$s capability.', 'iato-mcp' ), $users['user']->user_login ?? '', self::OWNER_CAP ) . $revoked;
+			case 'approver_missing':
+				return __( 'The administrator who approved this connection no longer exists.', 'iato-mcp' ) . $revoked;
+			case 'approver_demoted':
+				/* translators: 1: user login, 2: capability name */
+				return sprintf( __( 'The administrator who approved this connection (%1$s) no longer has the %2$s capability.', 'iato-mcp' ), $users['approver']->user_login ?? '', self::OWNER_CAP ) . $revoked;
+			case 'user_missing':
+				return __( 'The WordPress user this connection acts as no longer exists.', 'iato-mcp' ) . $revoked;
+			case 'user_promoted':
+				/* translators: %s: user login */
+				return sprintf( __( 'The WordPress user this connection acts as (%s) has been made an administrator, which this connection was not approved for.', 'iato-mcp' ), $users['user']->user_login ?? '' ) . $revoked;
+			default:
+				/* translators: %s: user login */
+				return sprintf( __( 'The WordPress user this connection acts as (%s) can no longer edit posts.', 'iato-mcp' ), $users['user']->user_login ?? '' ) . $revoked;
+		}
 	}
 
 	/**
