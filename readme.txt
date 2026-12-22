@@ -8,24 +8,36 @@ Stable tag: 1.23.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Connect Claude and other AI clients to your WordPress site to fix SEO and edit Elementor pages and menus, with a rollback for every change.
+Design, write and optimize your WordPress site from Claude or ChatGPT. Free, no strings attached. Built for Elementor. Undo changes in one step.
 
 == Description ==
 
-[IATO MCP](https://iato.ai/wordpress-mcp) turns a self-hosted WordPress site into an MCP server. Connect Claude, or another AI client that supports MCP, and ask it in plain words to edit pages, fix SEO, rebuild menus, restructure URLs or work through a site audit.
+IATO MCP is free, no strings attached. Connect Claude or ChatGPT to your WordPress site, then ask for what you need in plain words: redesign a page, write a post, fix your meta descriptions. Your AI makes the change on your site, and you can undo most changes.
 
-The AI client can preview a change with a dry run before making it, and any change it makes can be undone with one call. The plugin understands Elementor, including Theme Builder and the Atomic Editor, and works with the SEO, redirect, theme and cache plugins many sites already use. Add an [IATO](https://iato.ai) account and the same conversation can crawl your site, find what needs fixing, and fix it.
+Built for Elementor. Edits text on Divi and WPBakery too.
+
+All 65 WordPress tools are free and need no IATO account. You use your own Claude or ChatGPT account, or any other AI client that supports MCP. 12 more tools, for crawling and auditing your site, need an [IATO](https://iato.ai) account. Its [Free plan](https://iato.ai/pricing) covers 500 pages per crawl.
+
+= Design, content and SEO from one chat =
+
+* **Design.** Redesign a page, restyle widgets across many pages, or build a site-wide header and footer (Elementor Pro).
+* **Content.** Write and edit posts and pages, change one paragraph in a long post, schedule posts and add images.
+* **SEO.** Fix titles, meta descriptions, canonical URLs and image alt text, add structured data and redirect old URLs. Titles, meta descriptions and canonical URLs need Yoast SEO, Rank Math or SEOPress.
+
+You can preview a change before it is made, and undo most changes afterwards with one call.
 
 https://www.youtube.com/watch?v=gSX6Vc9Yask
 
 = How it works =
 
+[IATO MCP](https://iato.ai/wordpress-mcp) turns a self-hosted WordPress site into an MCP server, so an AI client can work on it.
+
 1. Install and activate the plugin.
 2. Open the setup wizard and copy your MCP server URL. It looks like `https://example.com/wp-json/iato-mcp/v1/message`.
-3. In Claude, add a custom connector with that URL, then approve the connection on your WordPress site. Clients that use a config file connect with a WordPress Application Password instead, and the wizard gives you the config.
+3. In Claude, add a custom connector with that URL. In ChatGPT, add it as a custom MCP server. Approve the connection on your WordPress site and choose what it may do. It starts on Drafts only, which writes new drafts and uploads images. Choose Full access to edit existing pages, menus and SEO, or to undo changes. Clients that use a config file connect with a WordPress Application Password instead, and the wizard gives you the config. A new Application Password does not work until you choose its permissions under Settings > IATO MCP > Connections.
 4. Optional: add an IATO API key under Settings > IATO MCP for crawl-based audits. IATO's [Free plan](https://iato.ai/pricing) covers 500 pages per crawl.
 
-= What Claude can do =
+= Everything your AI can do =
 
 The plugin has 65 WordPress tools. 58 are on when you install it. The 7 page asset tools stay off until an administrator turns them on. You can switch any tool off under Settings > IATO MCP.
 
@@ -103,6 +115,12 @@ On WordPress 6.9 or later, the IATO read tools are also registered as WordPress 
 
 = Example prompts =
 
+Most of these change existing pages, so the connection needs Full access.
+
+> "Redesign my About page to match the homepage"
+
+> "Write a post about our spring menu and save it as a draft" (works on Drafts only)
+
 > "Crawl my site and fix all missing meta descriptions"
 
 > "Show me pages that aren't in any navigation menu and add them to the right place"
@@ -139,13 +157,17 @@ The plugin also runs an OAuth 2.1 authorization server on your WordPress site, s
 1. Install the plugin from Plugins > Add New, or upload it to `/wp-content/plugins/iato-mcp/`.
 2. Activate it.
 3. Open the setup wizard, from the notice that appears or from the link under Settings > IATO MCP. It shows your MCP server URL.
-4. In Claude (claude.ai or Claude Desktop), add a custom connector, paste the MCP server URL and click Connect. Claude sends you to your WordPress site: log in as an administrator, choose what the connection may do, and approve it. It starts as Drafts only.
+4. In Claude (claude.ai or Claude Desktop), add a custom connector, paste the MCP server URL, choose Continue, then Add. In ChatGPT on the web, add the URL as a custom MCP server. Either one sends you to your WordPress site: log in as an administrator, choose what the connection may do, and approve it. It starts on Drafts only, which writes new drafts and uploads images. Choose Full access if your AI should edit existing pages, menus and SEO, or undo changes. You can change this later under Settings > IATO MCP > Connections.
 5. For a client that uses a config file instead, create an Application Password under Users > Profile, use the config the wizard gives you, and choose the password's permissions under Settings > IATO MCP > Connections. It is refused until you do.
 6. Optional: under Settings > IATO MCP, enter an IATO API key for the IATO tools. Use a separate IATO API key for each client site: a key gives access to every crawl in its IATO account, so a key shared between sites lets one site's administrators see the others' crawl data.
 
 For detailed setup instructions, see the [IATO MCP documentation](https://iato.ai/wordpress-mcp-docs).
 
 == Frequently Asked Questions ==
+
+= Is it really free? =
+
+Yes, no strings attached. All 65 WordPress tools are free and need no IATO account. You use your own Claude or ChatGPT account. The 12 crawl and audit tools need an IATO account, and its Free plan covers 500 pages per crawl.
 
 = Do I need an IATO account? =
 
@@ -166,7 +188,15 @@ Yes. The plugin uses standard HTTP requests (one per MCP call) rather than long-
 
 = Which AI clients are supported? =
 
-Any MCP client that can connect to a remote server over Streamable HTTP. In Claude (claude.ai and Claude Desktop), add the site as a custom connector. Claude Code, Cursor, VS Code and other clients connect with the server URL. Clients that only start local servers connect through the `mcp-remote` bridge, with the config the setup wizard gives.
+Any MCP client that can connect to a remote server over Streamable HTTP. In Claude (claude.ai and Claude Desktop), add the site as a custom connector. In ChatGPT on the web, add the site as a custom MCP server. OpenAI decides which ChatGPT plans can use one and make changes with it. Claude Code, Cursor, VS Code and other clients connect with the server URL. Clients that only start local servers connect through the `mcp-remote` bridge, with the config the setup wizard gives.
+
+= Does it work with my page builder? =
+
+It is built for Elementor, including Theme Builder and the Atomic Editor. On Divi and WPBakery it can change text, and you edit the layout in WordPress. It detects Beaver Builder pages but cannot edit their content. Posts and pages made with the WordPress block editor or the classic editor can be edited in full.
+
+= Why can't my AI edit an existing page? =
+
+New connections start on Drafts only. An administrator can change that under Settings > IATO MCP > Connections.
 
 = How does authentication work? =
 
@@ -182,7 +212,7 @@ Basic authentication supplied by another plugin is not accepted, because it give
 
 The plugin itself never sends your posts or pages to IATO. It sends IATO only your API key, and your site's URL when a crawl is started. IATO crawls your public pages the way a search engine does. If you give the IATO platform your site's API key to sync your content, IATO reads posts, pages, menus and taxonomy through the plugin (see External services).
 
-Whatever your AI client reads through the plugin goes to the company that runs that client, such as Anthropic for Claude, and is handled under that company's terms. Turn off any tool you do not want AI clients to use.
+Whatever your AI client reads through the plugin goes to the company that runs that client, such as Anthropic for Claude or OpenAI for ChatGPT, and is handled under that company's terms. Turn off any tool you do not want AI clients to use.
 
 = A page lost an embed or script after an IATO edit. How do I repair it? =
 
@@ -245,12 +275,13 @@ Images over about 3 KB are sent in pieces with `media_upload_start`, `media_uplo
 
 == Screenshots ==
 
-1. MCP connection: the server URL, the site API key, and the administrator every request with that key acts as
-2. Tools: turn each tool on or off, or a whole category at once
-3. Setup wizard: add the server to Claude as a custom connector, or use a config file
-4. OAuth approval screen: approve a client and see which user it will act as
-5. Connected OAuth clients: revoke one connection, or all of them
-6. Page assets: page CSS and fonts, live preview links and page scripts, with buttons to remove or revoke them
+1. Setup wizard: your MCP server URL, then connect Claude as a custom connector, or another client with an Application Password
+2. Approval screen: choose what a new connection may do, then approve it. It starts on Drafts only
+3. Connections: what each connection may do, which user it acts as, and when it was last used
+4. Connected OAuth clients: revoke one connection, or all of them
+5. MCP connection: the server URL, the site API key, and the administrator every request with that key acts as
+6. Tools: turn each tool on or off, or a whole category at once
+7. Page assets: page CSS and fonts, live preview links and page scripts waiting for approval, with buttons to remove or revoke them
 
 == Changelog ==
 
