@@ -296,10 +296,14 @@ class IATO_MCP_OAuth_Store {
 		return $row;
 	}
 
-	/** The ID of the last authorization a client was given for one address (1.23.0), revoked or not. */
-	public function latest_grant( string $client_id, string $label ): ?string {
+	/**
+	 * The ID of the last authorization a client was given for one address (1.23.0), revoked
+	 * or not: null when there is none, false when the table could not be read (1.23.1), so
+	 * the approval screen does not take a failed read for a client it has never seen.
+	 */
+	public function latest_grant( string $client_id, string $label ): string|false|null {
 		global $wpdb;
-		$suppress = $wpdb->suppress_errors( true ); // A table without the column has no labels to look for.
+		$suppress = $wpdb->suppress_errors( true ); // Reported as false below, not printed.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Custom table read.
 		$grant_id = $wpdb->get_var(
 			$wpdb->prepare(
@@ -310,6 +314,9 @@ class IATO_MCP_OAuth_Store {
 			)
 		);
 		$wpdb->suppress_errors( $suppress );
+		if ( '' !== (string) $wpdb->last_error ) {
+			return false;
+		}
 		return is_string( $grant_id ) ? $grant_id : null;
 	}
 

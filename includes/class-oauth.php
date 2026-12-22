@@ -56,6 +56,12 @@ class IATO_MCP_OAuth {
 	/** Hosts that may use plain http redirect URIs (RFC 8252 loopback, plus localhost for Claude Code). */
 	public const LOOPBACK_HOSTS = [ 'localhost', '127.0.0.1', '[::1]' ];
 	/**
+	 * Where Claude and ChatGPT send the code (1.23.1). The approval screen starts on Full
+	 * access only when the redirect URI goes over https to exactly one of these hosts, with
+	 * no subdomain, port or user name. Filter: iato_mcp_oauth_full_access_hosts.
+	 */
+	public const FULL_ACCESS_HOSTS = [ 'claude.ai', 'claude.com', 'chatgpt.com' ];
+	/**
 	 * A label in an MCP address, /iato-mcp/v1/message/<label> (1.23.0): 1 to 40 lowercase
 	 * letters, digits and hyphens. It is only a name, for clients that refuse two
 	 * connectors with the same address, and grants nothing.
@@ -498,8 +504,8 @@ class IATO_MCP_OAuth {
 				self::log_step( 'consent_denied', [ 'status' => 'success', 'args' => [ 'client_id' => $params['client_id'], 'address' => self::address_name( $params['label'] ) ] ], (int) get_current_user_id() );
 				self::redirect_to_client( self::deny( $params ) );
 			}
-			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified just above.
-			$preset = isset( $_POST['preset'] ) && is_string( $_POST['preset'] ) ? sanitize_key( wp_unslash( $_POST['preset'] ) ) : '';
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- verified just above; posted_preset() keeps only an exact preset.
+			$preset = self::posted_preset( isset( $_POST['preset'] ) ? wp_unslash( $_POST['preset'] ) : null );
 			self::redirect_to_client( self::approve( $params, (int) get_current_user_id(), time(), $preset ) );
 		}
 
@@ -620,7 +626,8 @@ class IATO_MCP_OAuth {
 	 *
 	 * @param array{client_id:string,redirect_uri:string,state:string,code_challenge:string,resource:string,resource_upgraded:bool,label?:string} $params
 	 * @param string $preset What the connection may do (1.23.0). Anything that is not a
-	 *                       preset gets the one the screen starts on.
+	 *                       preset gets DEFAULT_PRESET (Drafts only), never Full access,
+	 *                       whatever the screen started on (1.23.1).
 	 */
 	public static function approve( array $params, int $user_id, int $now, string $preset = IATO_MCP_Connection_Policy::DEFAULT_PRESET ): string {
 		$store    = IATO_MCP_OAuth_Store::instance();
@@ -1188,9 +1195,12 @@ CSS;
 		$settings_url  = IATO_MCP_Connections_Admin::url();
 		$label         = (string) ( $params['label'] ?? '' );
 		$earlier       = self::earlier_preset( (string) $params['client_id'], $label );
+		$starts_on     = self::preset_after( $earlier, (string) $params['redirect_uri'] );
+		$kept_earlier  = $starts_on === $earlier && IATO_MCP_Connection_Policy::FULL !== $starts_on;
 		$client_name   = (string) ( $client['client_name'] ?? '' );
 		$redirect_host = self::redirect_host( (string) $params['redirect_uri'] );
 		$loopback      = self::is_loopback_host( (string) ( parse_url( (string) $params['redirect_uri'], PHP_URL_HOST ) ?? '' ) );
+		$warning       = self::screen_warning( $starts_on, $loopback );
 		$registered_at = self::format_local( (string) ( $client['created_at'] ?? '' ) );
 
 		// Never render the consent form inside a frame. Client registration is
@@ -1247,10 +1257,8 @@ CSS;
 						<div><span class="auth-k"><?php esc_html_e( 'Registered', 'iato-mcp' ); ?></span> <?php echo esc_html( $registered_at ); ?></div>
 					<?php endif; ?>
 				</div>
-				<?php if ( $loopback ) : ?>
-					<div class="auth-warning">
-						<?php esc_html_e( 'This application runs on this computer (the redirect goes to a local port). Any program on this machine could present itself this way. Approve only if you started this connection yourself just now.', 'iato-mcp' ); ?>
-					</div>
+				<?php if ( '' !== $warning ) : ?>
+					<div class="auth-warning"><?php echo esc_html( $warning ); ?></div>
 				<?php endif; ?>
 				<form method="post">
 				<?php wp_nonce_field( self::consent_nonce_action( $params ) ); ?>
@@ -1258,24 +1266,24 @@ CSS;
 					<legend><?php esc_html_e( 'What this connection may do', 'iato-mcp' ); ?></legend>
 					<p>
 						<?php
-						printf(
-							/* translators: %s: name of a set of permissions, such as "Drafts only" */
-							esc_html__( 'This is a new connection. It starts as %s unless you choose something else.', 'iato-mcp' ),
-							esc_html( IATO_MCP_Connection_Policy::preset_label( IATO_MCP_Connection_Policy::DEFAULT_PRESET ) )
-						);
-						if ( '' !== $earlier ) {
-							echo ' ';
+						if ( $kept_earlier ) {
 							printf(
 								/* translators: %s: name of a set of permissions, such as "Publish and lock" */
-								esc_html__( 'An earlier connection of this application was set to %s. That does not carry over, and neither do the posts it created.', 'iato-mcp' ),
-								'<strong>' . esc_html( IATO_MCP_Connection_Policy::preset_label( $earlier ) ) . '</strong>'
+								esc_html__( 'An earlier connection of this application at this address was set to %s, so this one starts on it too. Only the preset carries over: not its tools or limits, and not the posts it created.', 'iato-mcp' ),
+								'<strong>' . esc_html( IATO_MCP_Connection_Policy::preset_label( $starts_on ) ) . '</strong>'
 							);
+						} elseif ( false === $earlier ) {
+							esc_html_e( 'The settings of an earlier connection of this application at this address could not be read, so this one starts on Drafts only. Choose Full access if it should edit existing pages, menus and SEO.', 'iato-mcp' );
+						} elseif ( IATO_MCP_Connection_Policy::FULL === $starts_on ) {
+							esc_html_e( 'This is a new connection. It starts on Full access, so it can change and publish live pages. Choose Drafts only or Read only to limit it.', 'iato-mcp' );
+						} else {
+							esc_html_e( 'This is a new connection. It starts on Drafts only. Choose Full access if it should edit existing pages, menus and SEO.', 'iato-mcp' );
 						}
 						?>
 					</p>
 					<?php foreach ( IATO_MCP_Connection_Policy::preset_labels() as $preset => $text ) : ?>
 						<label class="auth-preset">
-							<input type="radio" name="preset" value="<?php echo esc_attr( $preset ); ?>" <?php checked( $preset, IATO_MCP_Connection_Policy::DEFAULT_PRESET ); ?>>
+							<input type="radio" name="preset" value="<?php echo esc_attr( $preset ); ?>" <?php checked( $preset, $starts_on ); ?>>
 							<span><strong><?php echo esc_html( $text['label'] ); ?></strong><small><?php echo esc_html( $text['description'] ); ?></small></span>
 						</label>
 					<?php endforeach; ?>
@@ -1317,16 +1325,107 @@ CSS;
 
 	/**
 	 * The preset of the last connection this client had at this address, for the consent
-	 * screen, or '' when none is known. By the client's ID, never by the name it gives.
+	 * screen. By the client's ID, never by the name it gives.
+	 *
+	 * '' when there is none: no grant, or a grant whose connection row is gone without a
+	 * read error, which is a row deleted 90 days after it ended (approve() never makes a
+	 * grant without one), or a grant revoked before 1.23.0 gave connections permissions.
+	 * false (1.23.1) when there was one and its settings are damaged or could not be read,
+	 * including the grants table itself: then nothing is known about what it was allowed.
 	 */
-	public static function earlier_preset( string $client_id, string $label ): string {
+	public static function earlier_preset( string $client_id, string $label ): string|false {
 		$grant = IATO_MCP_OAuth_Store::instance()->latest_grant( $client_id, $label );
+		if ( false === $grant ) {
+			return false;
+		}
 		if ( null === $grant ) {
 			return '';
 		}
-		$row    = IATO_MCP_Connection_Store::instance()->find( IATO_MCP_Connections::key_for_grant( $grant ) );
-		$policy = null !== $row ? IATO_MCP_Connection_Policy::parse( (string) $row['policy'] ) : null;
-		return is_array( $policy ) ? $policy['preset'] : '';
+		$store = IATO_MCP_Connection_Store::instance();
+		$row   = $store->find( IATO_MCP_Connections::key_for_grant( $grant ) );
+		if ( null === $row ) {
+			return $store->read_failed() ? false : '';
+		}
+		$policy = IATO_MCP_Connection_Policy::parse( (string) $row['policy'] );
+		return is_array( $policy ) ? $policy['preset'] : false;
+	}
+
+	/**
+	 * The preset the consent form sent, when it is one of the presets exactly, else ''
+	 * (1.23.1), which approve() turns into DEFAULT_PRESET. Nothing is normalised into a
+	 * preset: "FULL" or "full " is not Full access.
+	 */
+	public static function posted_preset( mixed $raw ): string {
+		return is_string( $raw ) && in_array( $raw, IATO_MCP_Connection_Policy::PRESETS, true ) ? $raw : '';
+	}
+
+	/**
+	 * The preset the approval screen starts on (1.23.1). An earlier connection of this
+	 * client at this address that was limited keeps its preset, and one whose settings are
+	 * damaged or could not be read starts on Drafts only. Otherwise Full access when the
+	 * code goes to Claude or ChatGPT (starts_on_full_access()), and Drafts only for every
+	 * other app. Never by the name the client gives. Only the screen uses this: an approval
+	 * that names no preset still gets DEFAULT_PRESET.
+	 */
+	public static function screen_preset( string $client_id, string $label, string $redirect_uri ): string {
+		return self::preset_after( self::earlier_preset( $client_id, $label ), $redirect_uri );
+	}
+
+	/** screen_preset()'s rule, given what earlier_preset() returned. */
+	private static function preset_after( string|false $earlier, string $redirect_uri ): string {
+		if ( false === $earlier ) {
+			return IATO_MCP_Connection_Policy::DEFAULT_PRESET;
+		}
+		if ( '' !== $earlier && IATO_MCP_Connection_Policy::FULL !== $earlier ) {
+			return $earlier;
+		}
+		return self::starts_on_full_access( $redirect_uri ) ? IATO_MCP_Connection_Policy::NEW_CONNECTION_PRESET : IATO_MCP_Connection_Policy::DEFAULT_PRESET;
+	}
+
+	/**
+	 * The warning above the approval form, or '' for none (1.23.1). Every screen that
+	 * starts on Full access asks the administrator to approve only a connection they
+	 * started themselves, because a link to this screen can be sent to them. A local app
+	 * gets the loopback warning, which ends with the same sentence.
+	 */
+	public static function screen_warning( string $starts_on, bool $loopback ): string {
+		if ( $loopback ) {
+			return __( 'This application runs on this computer (the redirect goes to a local port). Any program on this machine could present itself this way. Approve only if you started this connection yourself just now.', 'iato-mcp' );
+		}
+		if ( IATO_MCP_Connection_Policy::FULL === $starts_on ) {
+			return __( 'Approve only if you started this connection yourself just now.', 'iato-mcp' );
+		}
+		return '';
+	}
+
+	/**
+	 * Whether a redirect URI goes to Claude or ChatGPT: https, then a host from
+	 * full_access_hosts() and nothing else before the path. The text between "https://" and
+	 * the first "/" or "?" is compared whole, so a port, a user name, a subdomain, a
+	 * backslash or a trailing dot all fail, whatever a URL parser would make of them.
+	 */
+	public static function starts_on_full_access( string $redirect_uri ): bool {
+		if ( ! preg_match( '#^https://([^/?\#]*)(?:[/?]|$)#i', $redirect_uri, $m ) ) {
+			return false;
+		}
+		return in_array( strtolower( $m[1] ), self::full_access_hosts(), true );
+	}
+
+	/**
+	 * FULL_ACCESS_HOSTS through the iato_mcp_oauth_full_access_hosts filter, lowercased.
+	 * Anything that is not a non-empty string is dropped.
+	 *
+	 * @return list<string>
+	 */
+	public static function full_access_hosts(): array {
+		$hosts = apply_filters( 'iato_mcp_oauth_full_access_hosts', self::FULL_ACCESS_HOSTS );
+		$out   = [];
+		foreach ( is_array( $hosts ) ? $hosts : [] as $host ) {
+			if ( is_string( $host ) && '' !== $host ) {
+				$out[] = strtolower( $host );
+			}
+		}
+		return $out;
 	}
 
 	// ── Helpers ───────────────────────────────────────────────────────────

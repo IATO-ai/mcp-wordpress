@@ -33,8 +33,19 @@ class IATO_MCP_Connection_Policy {
 
 	public const PRESETS = [ self::FULL, self::READ_ONLY, self::DRAFTS_ONLY, self::PUBLISH_AND_LOCK ];
 
-	/** What the OAuth approval screen starts on. */
+	/**
+	 * What a missing or unknown preset becomes: make(), IATO_MCP_OAuth::approve() and
+	 * IATO_MCP_Connections_Admin::policy_from_form() fall back to it. Never Full access.
+	 * The OAuth approval screen also starts on it for apps other than Claude and ChatGPT.
+	 */
 	public const DEFAULT_PRESET = self::DRAFTS_ONLY;
+
+	/**
+	 * What the OAuth approval screen starts on for Claude and ChatGPT (1.23.1), chosen by
+	 * where the client sends the code (IATO_MCP_OAuth::screen_preset()). Only the screen
+	 * uses it: an approval that names no preset still gets DEFAULT_PRESET.
+	 */
+	public const NEW_CONNECTION_PRESET = self::FULL;
 
 	/** Bumped when the stored shape changes. A policy of any other version is refused. */
 	private const VERSION = 1;
@@ -199,7 +210,7 @@ class IATO_MCP_Connection_Policy {
 		return [
 			self::FULL             => [
 				'label'       => __( 'Full access', 'iato-mcp' ),
-				'description' => __( 'Every tool that is on for this site, as far as the WordPress user allows.', 'iato-mcp' ),
+				'description' => __( 'Every tool that is on for this site, as far as the WordPress user allows. It can change and publish live pages.', 'iato-mcp' ),
 			],
 			self::READ_ONLY        => [
 				'label'       => __( 'Read only', 'iato-mcp' ),
@@ -362,7 +373,8 @@ class IATO_MCP_Connection_Policy {
 		$mine = self::tools_of_connection( $tools );
 		if ( self::FULL === $policy['preset'] ) {
 			$off = array_values( array_diff( $tools, $mine ) );
-			return [] === $off ? $full : $full . "\n\nNOT FOR THIS CONNECTION:\nAn administrator has switched these tools off for this connection, whatever the\ntext above says: " . implode( ', ', $off ) . '.';
+			return [] === $off ? $full : $full . "\n\nNOT FOR THIS CONNECTION:\nThis connection is set to Full access, and an administrator has switched these tools\noff for it, whatever the text above says: " . implode( ', ', $off ) . '.'
+				. "\nA call to one is refused, and nothing is changed. Then stop and report the refusal to the person who runs this site, and tell them an administrator can change this connection's tools in WordPress, under " . self::SETTINGS_PLACE . '. Do not look for another tool or another way to get the same result.';
 		}
 
 		$has   = static fn( string ...$names ): bool => [] === array_diff( $names, $mine );
@@ -375,8 +387,8 @@ class IATO_MCP_Connection_Policy {
 		} else {
 			$may = sprintf( 'It can create posts, change its own while they are drafts, and publish up to %d per day. Other content on the site can be read when it is published, and never changed.', $policy['daily_limit'] );
 		}
-		$parts[] = "WHAT THIS CONNECTION MAY DO:\nAn administrator has limited this connection. " . $may
-			. "\nA call outside these limits is refused with a code that starts with connection_, and nothing is changed. Then stop and report the refusal to the person who runs this site. Do not look for another tool or another way to get the same result. connection_busy is the exception: send the same call again after a few seconds.";
+		$parts[] = "WHAT THIS CONNECTION MAY DO:\nAn administrator has set this connection to " . self::PRESET_NAMES[ $policy['preset'] ] . '. ' . $may
+			. "\nA call outside these limits is refused with a code that starts with connection_, and nothing is changed. Then stop and report the refusal to the person who runs this site, and tell them an administrator can change this connection's preset in WordPress, under " . self::SETTINGS_PLACE . '. Do not look for another tool or another way to get the same result. connection_busy is the exception: send the same call again after a few seconds.';
 
 		if ( self::has_post_limits( $policy['preset'] ) ) {
 			$steps = [];
@@ -425,10 +437,35 @@ class IATO_MCP_Connection_Policy {
 	/** What an agent should do about a refusal: not look for a way around it. */
 	private const STOP = 'Nothing was changed. Stop here and report this to the person who runs this site. Do not try another tool to get the same result.';
 
+	/** Where an administrator changes a connection, as the refusals and instructions name it. */
+	private const SETTINGS_PLACE = 'Settings > IATO MCP > Connections';
+
+	/** The presets' names in what AI clients read, which is in English like the rest of it. */
+	private const PRESET_NAMES = [
+		self::FULL             => 'Full access',
+		self::READ_ONLY        => 'Read only',
+		self::DRAFTS_ONLY      => 'Drafts only',
+		self::PUBLISH_AND_LOCK => 'Publish and lock',
+	];
+
+	/** Codes that are not about what the preset allows, so their text does not name it. */
+	private const NOT_ABOUT_THE_PRESET = [ 'connection_paused', 'connection_policy_invalid' ];
+
+	/**
+	 * A refusal names the connection's preset and where to change it (1.23.1), in the text
+	 * and as `preset`, so the person the agent reports to knows what to do.
+	 */
 	private static function refuse( string $code, string $reason, string $message, int $target = 0 ): WP_Error {
 		$data = [ 'status' => 403, 'reason' => $reason ];
 		if ( $target > 0 ) {
 			$data['target_id'] = $target;
+		}
+		$preset = (string) ( IATO_MCP_Connections::current()['policy']['preset'] ?? '' );
+		if ( isset( self::PRESET_NAMES[ $preset ] ) ) {
+			$data['preset'] = $preset;
+			if ( ! in_array( $code, self::NOT_ABOUT_THE_PRESET, true ) ) {
+				$message .= ' ' . sprintf( 'This connection is set to %s. An administrator can change what it may do in WordPress, under %s.', self::PRESET_NAMES[ $preset ], self::SETTINGS_PLACE );
+			}
 		}
 		return new WP_Error( $code, $message . ' ' . self::STOP, $data );
 	}
@@ -477,7 +514,7 @@ class IATO_MCP_Connection_Policy {
 			return self::refuse( 'connection_policy_invalid', $problem, $why );
 		}
 		if ( null !== ( $connection['row']['paused_at'] ?? null ) ) {
-			return self::refuse( 'connection_paused', 'paused', 'An administrator has paused this connection.' );
+			return self::refuse( 'connection_paused', 'paused', 'An administrator has paused this connection. It can be resumed in WordPress, under ' . self::SETTINGS_PLACE . '.' );
 		}
 		return null;
 	}

@@ -235,31 +235,32 @@ def act(conn, what):
 
 # ── OAuth ────────────────────────────────────────────────────────────────
 
-def register(name):
-    return parsed(http('POST', BASE + '/oauth/register', {'client_name': name, 'redirect_uris': [CB], 'grant_types': ['authorization_code', 'refresh_token'], 'response_types': ['code'], 'token_endpoint_auth_method': 'none'})[2]).get('client_id')
+def register(name, cb=CB):
+    return parsed(http('POST', BASE + '/oauth/register', {'client_name': name, 'redirect_uris': [cb], 'grant_types': ['authorization_code', 'refresh_token'], 'response_types': ['code'], 'token_endpoint_auth_method': 'none'})[2]).get('client_id')
 
 
-def authorize(client, preset=None, resource=MSG):
-    """Approve a client on the real screen. Returns the page, the tokens and the connection's key."""
+def authorize(client, preset=None, resource=MSG, cb=CB, omit=False):
+    """Approve a client on the real screen. Returns the page, the tokens, the connection's key and the preset the
+    screen started on. Without a preset it sends the one the screen started on, as a browser would; omit sends none."""
     verifier = secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
-    url = f'{BASE}/oauth/authorize?' + urllib.parse.urlencode({'response_type': 'code', 'client_id': client, 'redirect_uri': CB, 'state': 's', 'code_challenge': challenge, 'code_challenge_method': 'S256', 'resource': resource})
+    url = f'{BASE}/oauth/authorize?' + urllib.parse.urlencode({'response_type': 'code', 'client_id': client, 'redirect_uri': cb, 'state': 's', 'code_challenge': challenge, 'code_challenge_method': 'S256', 'resource': resource})
     page = http('GET', url, opener=admin)[2]
     nonce = re.search(r'name="_wpnonce" value="([^"]+)"', page)
     checked = re.search(r'name="preset" value="([a-z_]+)"[^>]*\schecked', page)
     fields = {'_wpnonce': nonce.group(1) if nonce else '', 'decision': 'approve'}
-    if preset or checked:
+    if not omit and (preset or checked):
         fields['preset'] = preset or checked.group(1)
     _, hd, _ = http('POST', url, urllib.parse.urlencode(fields), opener=admin)
     code = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(hd.get('location', '')).query)).get('code', '')
-    st, _, raw = http('POST', BASE + '/oauth/token', urllib.parse.urlencode({'grant_type': 'authorization_code', 'code': code, 'redirect_uri': CB, 'client_id': client, 'code_verifier': verifier, 'resource': resource}))
+    st, _, raw = http('POST', BASE + '/oauth/token', urllib.parse.urlencode({'grant_type': 'authorization_code', 'code': code, 'redirect_uri': cb, 'client_id': client, 'code_verifier': verifier, 'resource': resource}))
     tokens = parsed(raw)
     grant = db(f"SELECT grant_id FROM {PREFIX}iato_mcp_oauth_grants WHERE client_id='{client}' ORDER BY granted_at DESC, id DESC LIMIT 1") if 200 == st else ''
     return page, tokens, 'oauth:' + grant, checked.group(1) if checked else ''
 
 
-def oauth(name, preset=None, url=MSG):
-    page, tokens, key, default = authorize(register(name), preset, url)
+def oauth(name, preset=None, url=MSG, cb=CB):
+    page, tokens, key, default = authorize(register(name, cb), preset, url, cb)
     conn = Conn('OAuth', key, 'Bearer ' + tokens.get('access_token', ''), url)
     conn.page, conn.tokens, conn.default = page, tokens, default
     return conn
@@ -680,7 +681,7 @@ def cross_checks():
     record('the plain address keeps its own', MSG == plain.get('resource'), plain)
     full = oauth(f'{T} full', 'full')
     agent = oauth(f'{T} agent', None, agent_url)
-    record('a new approval starts as Drafts only', 'drafts_only' == agent.default and DRAFT_TOOLS == agent.tools(), agent.default)
+    record('a new approval for Claude starts on Full access', 'full' == agent.default and {'rollback', 'update_custom_css', 'create_menu'} <= agent.tools(), agent.default)
     record('the approval screen shows the address', '/message/agent' in agent.page)
     set_policy(agent, 'publish_and_lock')
     record('each connection of the same user has its own tools', {'rollback', 'update_custom_css', 'create_menu'} <= full.tools() and DRAFT_TOOLS == agent.tools())
@@ -691,6 +692,9 @@ def cross_checks():
     theirs = full.call('create_post', {'title': f'{T} by the full connection'}).get('id', 0)
     r = agent.call('update_post', {'id': theirs, 'title': SECRET})
     record('a draft by the same user\'s other connection is not', refused(r, 'connection_not_owner'), r)
+    record('the refusal names the preset and where to change it', 'publish_and_lock' == r.get('preset') and 'This connection is set to Publish and lock. An administrator can change what it may do in WordPress, under Settings > IATO MCP > Connections.' in r.get('message', '') and 'Stop here and report this' in r.get('message', ''), r)
+    told = agent.rpc('initialize', {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 't', 'version': '1'}})[2].get('result', {}).get('instructions', '')
+    record('and so do its instructions', 'An administrator has set this connection to Publish and lock.' in told and "can change this connection's preset in WordPress, under Settings > IATO MCP > Connections." in told and 'Do not look for another tool' in told, told)
     record('the full access connection can correct a locked post', okay(agent.call('update_post', {'id': mine, 'status': 'publish'})) and okay(full.call('update_post', {'id': mine, 'title': f'{T} corrected'})))
     r = agent.call('update_post', {'id': mine, 'title': SECRET})
     record('while the agent still cannot', refused(r, 'connection_post_locked'), r)
@@ -704,10 +708,41 @@ def cross_checks():
     unlocked = agent.call('create_post', {'title': f'{T} left as a draft'}).get('id', 0)
     page, tokens, key, default = authorize(client, None, agent_url)
     again = Conn('OAuth', key, 'Bearer ' + tokens.get('access_token', ''), agent_url)
-    record('approving the client again makes a new connection, as Drafts only', key != agent.key and 'drafts_only' == default and 'drafts_only' == PolicyForm(tab(key)).preset, (key, default))
-    record('the screen names the preset the earlier one had', 'Publish and lock' in page and 'Drafts only' in page)
+    record('approving the client again makes a new connection, which starts on the earlier one\'s limit', key != agent.key and 'publish_and_lock' == default and 'publish_and_lock' == PolicyForm(tab(key)).preset, (key, default))
+    record('the screen says why', 'was set to <strong>Publish and lock</strong>, so this one starts on it too' in page)
     r = again.call('update_post', {'id': unlocked, 'title': SECRET})
     record('and it has no claim on the earlier one\'s drafts', refused(r, 'connection_not_owner'), r)
+
+    # ── What the approval screen starts on (1.23.1) ──────────────────────
+    print('# what the approval screen starts on')
+    # Ten more registrations: start a fresh count, as the setup does, or the limit of 10 per address refuses the last ones.
+    db(f"DELETE FROM {PREFIX}options WHERE option_name LIKE '_transient%iato_mcp_oauth_reg_%'")
+    started = 'Approve only if you started this connection yourself just now.'
+    for host, cb in [('claude.ai', CB), ('claude.com', 'https://claude.com/api/mcp/auth_callback'), ('chatgpt.com', 'https://chatgpt.com/connector_platform_oauth_redirect'), ('chatgpt.com, per app', 'https://chatgpt.com/connector/oauth/live123')]:
+        new = oauth(f'{T} new', None, MSG, cb)
+        record(f'a new app sending the code to {host} starts on Full access', 'full' == new.default and 'It starts on Full access, so it can change and publish live pages.' in new.page and 'full' == PolicyForm(tab(new.key)).preset, (new.default, new.key))
+        record(f'and its screen asks whether you started it ({host})', 1 == new.page.count(started) and 'class="auth-warning"' in new.page, new.page.count(started))
+    for what, cb in [('somewhere else', 'https://example.com/api/mcp/auth_callback'), ('to a lookalike host', 'https://claude.ai.example.com/api/mcp/auth_callback'), ('to a subdomain', 'https://www.chatgpt.com/connector_platform_oauth_redirect'), ('to this computer', 'http://localhost:33418/callback')]:
+        other = oauth(f'{T} Claude', None, MSG, cb)
+        record(f'an app called Claude that sends the code {what} starts on Drafts only', 'drafts_only' == other.default and 'It starts on Drafts only. Choose Full access if it should edit existing pages, menus and SEO.' in other.page and 'drafts_only' == PolicyForm(tab(other.key)).preset, (other.default, other.key))
+        local = 'localhost' in cb
+        record(f'and its screen has ' + ('the local app warning, which asks once' if local else 'no warning'), (1 == other.page.count(started) and 'runs on this computer' in other.page) if local else (started not in other.page and 'class="auth-warning"' not in other.page), other.page.count(started))
+    for what, sent, omit in [('no preset', None, True), ('an unknown preset', 'everything', False)]:
+        page, tokens, key, default = authorize(register(f'{T} odd'), sent, MSG, CB, omit)
+        record(f'an approval with {what} gets Drafts only, though the screen started on Full access', 'full' == default and 'drafts_only' == PolicyForm(tab(key)).preset, (default, key))
+
+    # An earlier connection whose settings are damaged: Drafts only, even for Claude. One whose row the
+    # daily job deleted 90 days after it ended: a new app again, so Claude starts on Full access.
+    db(f"DELETE FROM {PREFIX}options WHERE option_name LIKE '_transient%iato_mcp_oauth_reg_%'")
+    returning = register(f'{T} again', CB)
+    _, _, re_key1, _ = authorize(returning, 'publish_and_lock')
+    db(f"UPDATE {PREFIX}iato_mcp_connections SET policy='{{\"v\":1,\"preset\":\"fu' WHERE connection_key='{re_key1}'")
+    re_screen, _, re_key2, re_starts = authorize(returning)
+    record('an app whose earlier settings are damaged starts on Drafts only, even at claude.ai', 'drafts_only' == re_starts and 'could not be read, so this one starts on Drafts only' in re_screen and started not in re_screen and 'drafts_only' == PolicyForm(tab(re_key2)).preset, (re_starts, re_key2))
+    db(f"UPDATE {PREFIX}iato_mcp_oauth_grants SET revoked_at=UTC_TIMESTAMP(), revoked_reason='admin' WHERE grant_id='{re_key2[6:]}'")
+    db(f"DELETE FROM {PREFIX}iato_mcp_connections WHERE connection_key='{re_key2}'")
+    re_screen, _, re_key3, re_starts = authorize(returning)
+    record('once its row is deleted after it ended, it starts as a new app: Full access at claude.ai', 'full' == re_starts and 'It starts on Full access' in re_screen and 1 == re_screen.count(started) and 'full' == PolicyForm(tab(re_key3)).preset, (re_starts, re_key3))
 
     # ── Application Passwords: what a restricted one still reaches ───────
     print('# Application Passwords')
@@ -815,9 +850,9 @@ def cross_checks():
     # ── Who may change a policy ──────────────────────────────────────────
     form = PolicyForm(tab(again.key))
     st, _, _ = http('POST', BASE + '/wp-admin/admin-post.php', urllib.parse.urlencode({**form.hidden, '_wpnonce': 'x', 'preset': 'full'}), opener=admin)
-    record('saving without the nonce is refused', 403 == st and 'drafts_only' == PolicyForm(tab(again.key)).preset, st)
+    record('saving without the nonce is refused', 403 == st and 'publish_and_lock' == PolicyForm(tab(again.key)).preset, st)
     st, _, _ = http('POST', BASE + '/wp-admin/admin-post.php', urllib.parse.urlencode({**form.hidden, 'preset': 'full'}), {'Authorization': again.auth})
-    record('an access token cannot post the form', 'drafts_only' == PolicyForm(tab(again.key)).preset, st)
+    record('an access token cannot post the form', 'publish_and_lock' == PolicyForm(tab(again.key)).preset, st)
     names = everywhere.tools()
     record('no tool reads or writes a policy', not [n for n in names if 'connection' in n or 'policy' in n or 'permission' in n])
 

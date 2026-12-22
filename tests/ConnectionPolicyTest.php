@@ -187,6 +187,10 @@ final class ConnectionPolicyTest extends TestCase {
 			$this->assertSame( $policy, IATO_MCP_Connection_Policy::parse( IATO_MCP_Connection_Policy::encode( $policy ) ), $preset );
 		}
 		$this->assertSame( 'drafts_only', IATO_MCP_Connection_Policy::make( 'administrator' )['preset'], 'a preset that does not exist gets the cautious one' );
+		$this->assertSame( 'drafts_only', IATO_MCP_Connection_Policy::make( '' )['preset'], 'nor does no preset' );
+		$this->assertSame( 'drafts_only', IATO_MCP_Connection_Policy::make( 'FULL' )['preset'], 'presets are matched exactly' );
+		$this->assertSame( 'drafts_only', IATO_MCP_Connection_Policy::DEFAULT_PRESET, 'what a missing preset falls back to is never Full access' );
+		$this->assertSame( 'full', IATO_MCP_Connection_Policy::NEW_CONNECTION_PRESET, 'what the approval screen starts on for Claude and ChatGPT' );
 		$this->assertSame( 1, IATO_MCP_Connection_Policy::make( 'publish_and_lock', null, null, -5 )['daily_limit'] );
 		$this->assertSame( 1000, IATO_MCP_Connection_Policy::make( 'publish_and_lock', null, null, 99999 )['daily_limit'] );
 	}
@@ -932,6 +936,46 @@ final class ConnectionPolicyTest extends TestCase {
 		$this->assertSame( '', $this->store->refusals[1]['tool_name'], 'text an agent made up is not kept' );
 	}
 
+	public function test_a_refusal_names_the_preset_and_where_to_change_it(): void {
+		IATO_Test_Policy_WP::add_post( 12, 1 );
+		foreach ( [ 'read_only' => 'Read only', 'drafts_only' => 'Drafts only', 'publish_and_lock' => 'Publish and lock' ] as $preset => $name ) {
+			$this->connect( $preset );
+			$refusals = [ IATO_MCP_Connection_Policy::refuse_tool( 'rollback' ) ];
+			if ( 'read_only' !== $preset ) {
+				$refusals[] = IATO_MCP_Connection_Policy::begin_call( 'update_post', [ 'id' => 12 ] ); // not this connection's post
+				IATO_MCP_Connection_Policy::end_call( true );
+			}
+			foreach ( $refusals as $refusal ) {
+				$message = $refusal->get_error_message();
+				$this->assertStringContainsString( "This connection is set to $name. An administrator can change what it may do in WordPress, under Settings > IATO MCP > Connections.", $message, $preset );
+				$this->assertStringEndsWith( 'Do not try another tool to get the same result.', $message, 'the rule to stop comes last' );
+				$this->assertSame( $preset, $refusal->get_error_data()['preset'] );
+			}
+		}
+
+		$this->connect( IATO_MCP_Connection_Policy::make( 'full', [ 'rollback' ] ) );
+		$refusal = IATO_MCP_Connection_Policy::refuse_tool( 'rollback' );
+		$this->assertStringContainsString( 'This connection is set to Full access.', $refusal->get_error_message(), 'a tool switched off for a Full access connection' );
+		$this->assertSame( 'full', $refusal->get_error_data()['preset'] );
+	}
+
+	public function test_a_paused_or_unreadable_connection_is_not_told_to_change_its_preset(): void {
+		$this->connect( 'drafts_only' );
+		$this->store->set_paused( self::ME, '2026-01-02 00:00:00', 1 );
+		$this->store->use( self::ME );
+		$paused = IATO_MCP_Connection_Policy::refuse_connection();
+		$this->assertStringContainsString( 'It can be resumed in WordPress, under Settings > IATO MCP > Connections.', $paused->get_error_message() );
+		$this->assertStringNotContainsString( 'This connection is set to', $paused->get_error_message() );
+		$this->assertStringContainsString( 'Stop here and report this', $paused->get_error_message() );
+		$this->assertSame( 'drafts_only', $paused->get_error_data()['preset'] );
+
+		$this->store->connect( self::ME, 'oauth', 1, '{"version":1,"preset":"everything"}' );
+		$damaged = IATO_MCP_Connection_Policy::refuse_connection();
+		$this->assertSame( 'connection_policy_invalid', $damaged->get_error_code() );
+		$this->assertArrayNotHasKey( 'preset', $damaged->get_error_data() );
+		$this->assertStringNotContainsString( 'This connection is set to', $damaged->get_error_message() );
+	}
+
 	public function test_every_refusal_says_to_stop(): void {
 		IATO_Test_Policy_WP::add_post( 12, 1 );
 		$this->connect( 'drafts_only' );
@@ -949,7 +993,21 @@ final class ConnectionPolicyTest extends TestCase {
 		$this->connect( IATO_MCP_Connection_Policy::make( 'full', [ 'rollback', 'create_menu' ] ) );
 		$text = IATO_MCP_Connection_Policy::instructions( 'site text', [ 'rollback', 'get_post' ] );
 		$this->assertStringStartsWith( 'site text', $text );
-		$this->assertStringEndsWith( ': rollback.', $text, 'a tool that is off for the site is not mentioned' );
+		$this->assertStringContainsString( 'whatever the text above says: rollback.', $text );
+		$this->assertStringNotContainsString( 'create_menu', $text, 'a tool that is off for the site is not mentioned' );
+		foreach ( [ 'set to Full access', 'Settings > IATO MCP > Connections', 'stop and report the refusal', 'Do not look for another tool' ] as $part ) {
+			$this->assertStringContainsString( $part, $text );
+		}
+	}
+
+	public function test_the_limited_presets_are_named_with_where_to_change_them(): void {
+		foreach ( [ 'read_only' => 'Read only', 'drafts_only' => 'Drafts only', 'publish_and_lock' => 'Publish and lock' ] as $preset => $name ) {
+			$this->connect( $preset );
+			$text = IATO_MCP_Connection_Policy::instructions( 'SITE TEXT', IATO_MCP_Connection_Policy::known_tools() );
+			$this->assertStringContainsString( "An administrator has set this connection to $name.", $text, $preset );
+			$this->assertStringContainsString( "can change this connection's preset in WordPress, under Settings > IATO MCP > Connections.", $text, $preset );
+			$this->assertStringContainsString( 'Do not look for another tool or another way to get the same result.', $text, $preset );
+		}
 	}
 
 	public function test_the_others_name_only_tools_they_have(): void {

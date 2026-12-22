@@ -62,6 +62,21 @@ final class ConnectionsAdminTest extends TestCase {
 		}
 	}
 
+	public function test_the_warning_says_what_the_approval_screen_will_start_on(): void {
+		require_once __DIR__ . '/stubs-connection-policy.php'; // wp_date()
+		$warn = static fn( ?array $policy ): string => ( new ReflectionMethod( IATO_MCP_Connections_Admin::class, 'end_warning' ) )->invoke( null, [ 'name' => 'Claude', 'label' => '', 'ends' => 1800000000, 'policy' => $policy ] );
+		foreach ( [ 'read_only' => 'Read only', 'drafts_only' => 'Drafts only', 'publish_and_lock' => 'Publish and lock' ] as $preset => $name ) {
+			$text = $warn( IATO_MCP_Connection_Policy::make( $preset ) );
+			$this->assertStringContainsString( "the approval screen starts on $name, this connection's preset", $text, $preset );
+			$this->assertStringContainsString( 'Otherwise it starts on Full access for Claude and ChatGPT and on Drafts only for other apps.', $text, $preset );
+		}
+		foreach ( [ IATO_MCP_Connection_Policy::make( 'full' ), null ] as $policy ) {
+			$text = $warn( $policy );
+			$this->assertStringContainsString( 'For Claude and ChatGPT the approval screen starts on Full access, and other apps start on Drafts only until you choose.', $text );
+			$this->assertStringNotContainsString( "this connection's preset", $text );
+		}
+	}
+
 	public function test_every_credential_is_listed_with_what_it_may_do(): void {
 		$store = IATO_Test_Connection_Store::install( false );
 		$oauth = IATO_Test_OAuth_Store::install();

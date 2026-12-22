@@ -908,7 +908,9 @@ final class OAuthFlowTest extends TestCase {
 		$preset    = fn(): string => json_decode( end( $this->connections->rows )['policy'], true )['preset'];
 
 		IATO_MCP_OAuth::approve( $params, 1, self::NOW );
-		$this->assertSame( 'drafts_only', $preset(), 'when the form says nothing' );
+		$this->assertSame( 'drafts_only', $preset(), 'when the form says nothing, even for Claude, whose screen starts on Full access' );
+		IATO_MCP_OAuth::approve( $params, 1, self::NOW, '' );
+		$this->assertSame( 'drafts_only', $preset(), 'an empty preset' );
 		IATO_MCP_OAuth::approve( $params, 1, self::NOW, 'publish_and_lock' );
 		$this->assertSame( 'publish_and_lock', $preset() );
 		IATO_MCP_OAuth::approve( $params, 1, self::NOW, 'everything' );
@@ -919,7 +921,7 @@ final class OAuthFlowTest extends TestCase {
 		$grants = array_map( static fn( string $id ): string => 'oauth:' . $id, array_keys( $this->store->grants ) );
 		$this->assertSame( $grants, array_keys( $this->connections->rows ), 'one row for each grant, under its ID' );
 		$this->assertSame( [ 'oauth', 2, 2 ], [ end( $this->connections->rows )['kind'], end( $this->connections->rows )['user_id'], end( $this->connections->rows )['updated_by'] ] );
-		$this->assertSame( 'full', self::log_rows( 'grant' )[3]['request_args']['preset'] );
+		$this->assertSame( 'full', self::log_rows( 'grant' )[4]['request_args']['preset'] );
 	}
 
 	public function test_no_grant_without_its_permissions(): void {
@@ -948,7 +950,165 @@ final class OAuthFlowTest extends TestCase {
 		$r   = $this->exchange( $q['code'], $g['client_id'], [], self::NOW + 3800 );
 		$new = $this->store->row_for( $r['body']['access_token'] )['grant_id'];
 		$this->assertNotSame( $g['grant_id'], $new );
-		$this->assertSame( 'drafts_only', json_decode( $this->connections->rows[ 'oauth:' . $new ]['policy'], true )['preset'] );
+		$this->assertSame( 'drafts_only', json_decode( $this->connections->rows[ 'oauth:' . $new ]['policy'], true )['preset'], 'an approval that names no preset' );
+	}
+
+	/** @return array<string,array{string}> */
+	public static function full_access_redirects(): array {
+		return [
+			'Claude, claude.ai'           => [ 'https://claude.ai/api/mcp/auth_callback' ],
+			'Claude, claude.com'          => [ 'https://claude.com/api/mcp/auth_callback' ],
+			'ChatGPT, stable callback'    => [ 'https://chatgpt.com/connector_platform_oauth_redirect' ],
+			'ChatGPT, per-app callback'   => [ 'https://chatgpt.com/connector/oauth/abc123' ],
+			'the host in capitals'        => [ 'https://CLAUDE.AI/api/mcp/auth_callback' ],
+			'a query, no path'            => [ 'https://chatgpt.com?x=1' ],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider( 'full_access_redirects' )]
+	public function test_claude_and_chatgpt_start_on_full_access( string $redirect ): void {
+		$this->assertTrue( IATO_MCP_OAuth::starts_on_full_access( $redirect ) );
+		$this->assertSame( 'full', IATO_MCP_OAuth::screen_preset( 'new-client', '', $redirect ) );
+	}
+
+	/** @return array<string,array{string}> */
+	public static function drafts_only_redirects(): array {
+		return [
+			'another site'                => [ 'https://example.com/callback' ],
+			'a lookalike host'            => [ 'https://claude.ai.example.com/api/mcp/auth_callback' ],
+			'a lookalike suffix'          => [ 'https://chatgpt.com.example.net/connector_platform_oauth_redirect' ],
+			'a longer host'               => [ 'https://myclaude.ai/api/mcp/auth_callback' ],
+			'a subdomain'                 => [ 'https://www.chatgpt.com/connector_platform_oauth_redirect' ],
+			'another subdomain'           => [ 'https://api.claude.ai/api/mcp/auth_callback' ],
+			'plain http'                  => [ 'http://claude.ai/api/mcp/auth_callback' ],
+			'a custom port'               => [ 'https://claude.ai:8443/api/mcp/auth_callback' ],
+			'even the default port'       => [ 'https://claude.ai:443/api/mcp/auth_callback' ],
+			'a user name'                 => [ 'https://evil.example@claude.ai/api/mcp/auth_callback' ],
+			'a backslash'                 => [ 'https://evil.example\\@claude.ai/' ],
+			'a trailing dot'              => [ 'https://claude.ai./api/mcp/auth_callback' ],
+			'the host only in the query'  => [ 'https://evil.example/?next=https://claude.ai/' ],
+			'Claude Code on this machine' => [ 'http://localhost:33418/callback' ],
+			'a loopback IP'               => [ 'http://127.0.0.1:5000/callback' ],
+			'IPv6 loopback'               => [ 'http://[::1]:5000/callback' ],
+			'nothing'                     => [ '' ],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider( 'drafts_only_redirects' )]
+	public function test_every_other_app_starts_on_drafts_only( string $redirect ): void {
+		$this->assertFalse( IATO_MCP_OAuth::starts_on_full_access( $redirect ) );
+		$this->assertSame( 'drafts_only', IATO_MCP_OAuth::screen_preset( 'new-client', '', $redirect ) );
+	}
+
+	public function test_a_client_named_claude_is_judged_by_where_it_sends_the_code(): void {
+		$r = $this->register( [ 'https://evil.example/api/mcp/auth_callback' ], 'Claude' );
+		$this->assertSame( 201, $r['status'], json_encode( $r ) );
+		$this->assertSame( 'drafts_only', IATO_MCP_OAuth::screen_preset( $r['body']['client_id'], '', 'https://evil.example/api/mcp/auth_callback' ) );
+		$r = $this->register( [ 'http://localhost:33418/callback' ], 'Claude Code' );
+		$this->assertSame( 'drafts_only', IATO_MCP_OAuth::screen_preset( $r['body']['client_id'], '', 'http://localhost:33418/callback' ), 'an app on this computer' );
+		$r = $this->register( [ self::CB ], 'Some other app' );
+		$this->assertSame( 'full', IATO_MCP_OAuth::screen_preset( $r['body']['client_id'], '', self::CB ), 'the name plays no part either way' );
+	}
+
+	public function test_an_earlier_limited_preset_wins_over_the_host(): void {
+		$g   = $this->grant(); // to claude.ai
+		$key = 'oauth:' . $g['grant_id'];
+		foreach ( [ 'read_only', 'drafts_only', 'publish_and_lock' ] as $preset ) {
+			$this->connections->update_policy( $key, IATO_MCP_Connection_Policy::encode( IATO_MCP_Connection_Policy::make( $preset ) ), 1, '2027-01-15 09:00:00' );
+			$this->assertSame( $preset, IATO_MCP_OAuth::screen_preset( $g['client_id'], '', self::CB ), $preset );
+		}
+		$this->assertSame( 'full', IATO_MCP_OAuth::screen_preset( $g['client_id'], 'agent', self::CB ), 'not at another address' );
+		$this->assertSame( 'full', IATO_MCP_OAuth::screen_preset( 'someone-else', '', self::CB ), 'not for another client' );
+
+		IATO_MCP_OAuth::revoke_grant_by_admin( $g['grant_id'], 1, self::NOW + 60 );
+		$this->assertSame( 'publish_and_lock', IATO_MCP_OAuth::screen_preset( $g['client_id'], '', self::CB ), 'also after the earlier connection was revoked' );
+
+		$this->connections->update_policy( $key, IATO_MCP_Connection_Policy::encode( IATO_MCP_Connection_Policy::make( 'full' ) ), 1, '2027-01-15 09:00:00' );
+		$this->assertSame( 'drafts_only', IATO_MCP_OAuth::screen_preset( $g['client_id'], '', 'http://localhost:33418/callback' ), 'an earlier Full access does not carry over: the host decides' );
+		$this->assertSame( 'full', IATO_MCP_OAuth::screen_preset( $g['client_id'], '', self::CB ) );
+	}
+
+	public function test_an_earlier_connection_whose_settings_cannot_be_read_starts_on_drafts_only(): void {
+		$g   = $this->grant(); // to claude.ai, so the host alone would give Full access
+		$key = 'oauth:' . $g['grant_id'];
+
+		foreach ( [ '{"version":1,"preset":"everything"}', 'not json', '' ] as $damaged ) {
+			$this->connections->update_policy( $key, $damaged, 1, '2027-01-15 09:00:00' );
+			$this->assertFalse( IATO_MCP_OAuth::earlier_preset( $g['client_id'], '' ), $damaged );
+			$this->assertSame( 'drafts_only', IATO_MCP_OAuth::screen_preset( $g['client_id'], '', self::CB ), "damaged: {$damaged}" );
+		}
+
+		$this->connections->update_policy( $key, IATO_MCP_Connection_Policy::encode( IATO_MCP_Connection_Policy::make( 'full' ) ), 1, '2027-01-15 09:00:00' );
+		$this->connections->fail_reads = true;
+		$this->assertFalse( IATO_MCP_OAuth::earlier_preset( $g['client_id'], '' ) );
+		$this->assertSame( 'drafts_only', IATO_MCP_OAuth::screen_preset( $g['client_id'], '', self::CB ), 'its row could not be read' );
+		$this->connections->fail_reads = false;
+
+		$this->store->fail_reads = true;
+		$this->assertFalse( IATO_MCP_OAuth::earlier_preset( $g['client_id'], '' ) );
+		$this->assertSame( 'drafts_only', IATO_MCP_OAuth::screen_preset( $g['client_id'], '', self::CB ), 'the grants could not be read' );
+		$this->assertSame( 'drafts_only', IATO_MCP_OAuth::screen_preset( 'never-seen', '', self::CB ), 'nor can it be told that a client is new' );
+		$this->store->fail_reads = false;
+
+		$this->assertSame( 'full', IATO_MCP_OAuth::screen_preset( $g['client_id'], '', self::CB ), 'readable again' );
+
+		// The daily job deletes a row 90 days after its connection ended. The grant stays,
+		// and the app is new again: the host decides.
+		$this->connections->update_policy( $key, IATO_MCP_Connection_Policy::encode( IATO_MCP_Connection_Policy::make( 'publish_and_lock' ) ), 1, '2027-01-15 09:00:00' );
+		$this->assertSame( 'publish_and_lock', IATO_MCP_OAuth::screen_preset( $g['client_id'], '', self::CB ) );
+		IATO_MCP_OAuth::revoke_grant_by_admin( $g['grant_id'], 1, self::NOW + 60 );
+		$this->connections->lenient = false; // the stub otherwise answers a missing row with Full access
+		unset( $this->connections->rows[ $key ] );
+		$this->assertSame( '', IATO_MCP_OAuth::earlier_preset( $g['client_id'], '' ) );
+		$this->assertSame( 'full', IATO_MCP_OAuth::screen_preset( $g['client_id'], '', self::CB ), 'deleted after 90 days: Claude starts on Full access' );
+		$this->assertSame( 'drafts_only', IATO_MCP_OAuth::screen_preset( $g['client_id'], '', 'https://example.com/cb' ), 'and any other app on Drafts only' );
+	}
+
+	public function test_every_screen_that_starts_on_full_access_asks_who_started_it(): void {
+		$line = 'Approve only if you started this connection yourself just now.';
+		$this->assertSame( $line, IATO_MCP_OAuth::screen_warning( 'full', false ) );
+		foreach ( [ 'read_only', 'drafts_only', 'publish_and_lock' ] as $preset ) {
+			$this->assertSame( '', IATO_MCP_OAuth::screen_warning( $preset, false ), $preset );
+		}
+		foreach ( IATO_MCP_Connection_Policy::PRESETS as $preset ) {
+			$warning = IATO_MCP_OAuth::screen_warning( $preset, true );
+			$this->assertStringContainsString( 'runs on this computer', $warning, $preset );
+			$this->assertSame( 1, substr_count( $warning, $line ), "a local app's warning says it once: {$preset}" );
+		}
+
+		// What the screen starts on decides it, so every Full access screen has the line.
+		foreach ( self::full_access_redirects() as [ $redirect ] ) {
+			$this->assertSame( $line, IATO_MCP_OAuth::screen_warning( IATO_MCP_OAuth::screen_preset( 'c', '', $redirect ), false ), $redirect );
+		}
+		add_filter( 'iato_mcp_oauth_full_access_hosts', static fn( array $hosts ): array => array_merge( $hosts, [ 'agents.example.com' ] ) );
+		$this->assertSame( $line, IATO_MCP_OAuth::screen_warning( IATO_MCP_OAuth::screen_preset( 'c', '', 'https://agents.example.com/cb' ), false ), 'a host added with the filter too' );
+	}
+
+	public function test_the_form_must_send_a_preset_exactly(): void {
+		foreach ( IATO_MCP_Connection_Policy::PRESETS as $preset ) {
+			$this->assertSame( $preset, IATO_MCP_OAuth::posted_preset( $preset ) );
+		}
+		foreach ( [ 'FULL', 'Full', 'full ', ' full', 'fu ll', 'full!', "full\0", 'everything', '', null, [ 'full' ], 1 ] as $raw ) {
+			$this->assertSame( '', IATO_MCP_OAuth::posted_preset( $raw ), (string) json_encode( $raw ) );
+		}
+		$params = IATO_MCP_OAuth::validate_authorize_request( $this->authorize_query( $this->client() ) )['params'];
+		IATO_MCP_OAuth::approve( $params, 1, self::NOW, IATO_MCP_OAuth::posted_preset( 'FULL' ) );
+		$this->assertSame( 'drafts_only', json_decode( end( $this->connections->rows )['policy'], true )['preset'], 'what a sloppy form sends is not Full access' );
+	}
+
+	public function test_the_hosts_can_be_changed_with_a_filter(): void {
+		add_filter( 'iato_mcp_oauth_full_access_hosts', static fn( array $hosts ): array => array_merge( $hosts, [ 'Agents.Example.com' ] ) );
+		$this->assertSame( 'full', IATO_MCP_OAuth::screen_preset( 'c', '', 'https://agents.example.com/cb' ) );
+		$this->assertSame( 'full', IATO_MCP_OAuth::screen_preset( 'c', '', self::CB ) );
+
+		IATO_Test_Abilities_State::$filters = [];
+		add_filter( 'iato_mcp_oauth_full_access_hosts', static fn(): array => [ 'chatgpt.com' ] );
+		$this->assertSame( 'drafts_only', IATO_MCP_OAuth::screen_preset( 'c', '', self::CB ), 'a host taken off the list' );
+
+		IATO_Test_Abilities_State::$filters = [];
+		add_filter( 'iato_mcp_oauth_full_access_hosts', static fn(): string => 'claude.ai' );
+		$this->assertSame( [], IATO_MCP_OAuth::full_access_hosts(), 'a filter that returns something else gives no host' );
+		$this->assertSame( 'drafts_only', IATO_MCP_OAuth::screen_preset( 'c', '', self::CB ) );
 	}
 
 	public function test_the_consent_nonce_is_for_one_address(): void {
