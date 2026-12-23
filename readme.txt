@@ -1,6 +1,6 @@
 === IATO MCP ===
 Contributors: iatoai
-Tags: mcp, ai, claude, elementor, seo
+Tags: claude, chatgpt, mcp, ai agent, elementor
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 8.0
