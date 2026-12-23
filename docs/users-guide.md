@@ -296,6 +296,29 @@ AI clients read the tool list when they connect. After you turn tools on or off,
 
 The **Page assets** tools (1.21.0) ship switched off, on new installs and on upgrades. Turn on the ones you want. Switching one off later only hides the tool: CSS and fonts it stored keep showing on their pages.
 
+### Review request
+
+Since 1.26.0, IATO MCP asks once for a review on WordPress.org. It counts the changes AI clients make through it: one for each tool call that changed something, and one off for each rollback. Reads, dry runs and calls that failed or changed nothing do not count. Every site starts at zero, whatever it did before 1.26.0.
+
+The request appears when all of these hold:
+
+- at least 10 changes have been counted;
+- at least 7 days have passed since the first;
+- the last counted change was not a rollback.
+
+It shows on the main Dashboard and on the Settings > IATO MCP pages, and nowhere else. Only administrators see it. When the plugin knows who approved a connection in use (the administrator who approved an OAuth connection, the site key's owner, or the administrator who chose an Application Password's permissions), only they see it. It never appears next to another IATO MCP notice, such as the setup notice or a warning.
+
+It offers three choices, the same for everyone: **Write a review** (opens the review form on WordPress.org in a new tab), **Get help** (opens the plugin's support forum in a new tab) and **Don't ask again**. Write a review, Don't ask again and the close button each end it for good, for the whole site, and updates do not bring it back. Get help does not end it. If nobody answers, it ends by itself 14 days after it first appears.
+
+To turn it off:
+
+- define `DISABLE_NAG_NOTICES` as `true` in `wp-config.php`, which also quiets other plugins that respect it; or
+- add `add_filter( 'iato_mcp_show_review_request', '__return_false' );` to a small plugin or your theme's `functions.php`.
+
+Nothing about it is sent to IATO or anyone else, and AI clients are never told about it. Deleting the plugin removes everything it stored.
+
+Also since 1.26.0, the "Ready to Connect" setup notice stops showing once an AI client has made its first change.
+
 ---
 
 ## WordPress Tools

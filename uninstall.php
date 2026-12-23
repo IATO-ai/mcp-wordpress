@@ -104,6 +104,12 @@ $wpdb->query( "DELETE FROM {$wpdb->postmeta} WHERE meta_key = '_iato_mcp_preview
 // with their approvals and the setting.
 delete_option( 'iato_mcp_page_scripts_enabled' );
 delete_option( 'iato_mcp_page_script_approvals' );
+// 1.26.0: the review request's count, its dates and the answer.
+delete_option( 'iato_mcp_review_changes' );
+delete_option( 'iato_mcp_review_first' );
+delete_option( 'iato_mcp_review_last' );
+delete_option( 'iato_mcp_review_shown' );
+delete_option( 'iato_mcp_review_done' );
 $wpdb->query( "DELETE FROM {$wpdb->postmeta} WHERE meta_key = '_iato_mcp_page_script'" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 // The cache of page CSS that passed the check when printed.
 $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_transient_iato_mcp_page_css_ok_%' OR option_name LIKE '_transient_timeout_iato_mcp_page_css_ok_%'" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching

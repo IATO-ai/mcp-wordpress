@@ -753,7 +753,18 @@ class IATO_MCP_Settings {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			return;
 		}
+		// 1.26.0: the review request goes in the slot below the tabs only when nothing
+		// on the page is already a notice, so the page is rendered first.
+		ob_start();
+		try {
+			self::render_page_body();
+		} finally {
+			$html = (string) ob_get_clean();
+		}
+		echo IATO_MCP_Review_Request::fill_slot( $html ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- The page as rendered; the request's markup is escaped where it is built.
+	}
 
+	private static function render_page_body(): void {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only view switcher; no state mutation occurs from this parameter.
 		$active_tab = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : 'general';
 		if ( ! in_array( $active_tab, [ 'general', IATO_MCP_Connections_Admin::TAB, 'diagnostics', IATO_MCP_Page_Assets_Admin::TAB ], true ) ) {
@@ -798,6 +809,7 @@ class IATO_MCP_Settings {
 					<?php endforeach; ?>
 				</h2>
 
+				<?php IATO_MCP_Review_Request::slot(); ?>
 				<?php settings_errors(); ?>
 				<?php
 				if ( 'diagnostics' === $active_tab ) {
@@ -881,6 +893,7 @@ class IATO_MCP_Settings {
 				<?php endforeach; ?>
 			</h2>
 
+			<?php IATO_MCP_Review_Request::slot(); ?>
 			<?php settings_errors(); ?>
 
 			<form method="post" action="options.php">
@@ -2251,9 +2264,14 @@ JS;
 		if ( get_option( 'iato_mcp_wizard_dismissed' ) ) {
 			return;
 		}
+		// Once an AI client has made a change, setup has worked (1.26.0).
+		if ( IATO_MCP_Review_Request::has_counted_change() ) {
+			return;
+		}
 		if ( ! current_user_can( 'manage_options' ) ) {
 			return;
 		}
+		IATO_MCP_Review_Request::another_notice();
 
 		$key          = sanitize_text_field( get_option( 'iato_mcp_key', '' ) );
 		$endpoint     = rest_url( 'iato-mcp/v1/message' );
@@ -2414,6 +2432,7 @@ JS;
 		}
 		$settings_url = admin_url( 'options-general.php?page=' . self::PAGE_SLUG );
 		$dismiss_url  = wp_nonce_url( admin_url( 'admin-post.php?action=iato_mcp_dismiss_owner_notice' ), 'iato_mcp_dismiss_owner_notice' );
+		IATO_MCP_Review_Request::another_notice();
 		?>
 		<div class="notice notice-warning">
 			<p>
@@ -2644,6 +2663,7 @@ JS;
 		}
 		$settings_url = admin_url( 'options-general.php?page=' . self::PAGE_SLUG );
 		$dismiss_url  = wp_nonce_url( admin_url( 'admin-post.php?action=iato_mcp_dismiss_oauth_notice' ), 'iato_mcp_dismiss_oauth_notice' );
+		IATO_MCP_Review_Request::another_notice();
 		?>
 		<div class="notice notice-warning">
 			<p>

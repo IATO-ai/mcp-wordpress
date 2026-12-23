@@ -174,6 +174,8 @@ require_once IATO_MCP_DIR . 'includes/class-elementor-adapter.php';
 require_once IATO_MCP_DIR . 'includes/class-elementor-atomic-engine.php';
 require_once IATO_MCP_DIR . 'includes/class-elementor-atomic-writer.php';
 require_once IATO_MCP_DIR . 'includes/class-mcp-server.php';
+require_once IATO_MCP_DIR . 'includes/class-review-request.php';
+require_once __DIR__ . '/stubs-review-request.php';
 require_once IATO_MCP_DIR . 'includes/class-connection-store.php';
 require_once IATO_MCP_DIR . 'includes/class-link-check.php';
 require_once IATO_MCP_DIR . 'includes/class-connection-notices.php';

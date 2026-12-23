@@ -3,7 +3,7 @@
  * Plugin Name: IATO MCP
  * Plugin URI:  https://iato.ai/wordpress-mcp
  * Description: Design, write and optimize your WordPress site from Claude or ChatGPT. Free, no strings attached. Built for Elementor. Undo changes in one step.
- * Version:     1.25.0
+ * Version:     1.26.0
  * Author:      IATO
  * Author URI:  https://iato.ai
  * License:     GPL-2.0-or-later
@@ -17,7 +17,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'IATO_MCP_VERSION', '1.25.0' );
+define( 'IATO_MCP_VERSION', '1.26.0' );
 define( 'IATO_MCP_FILE', __FILE__ );
 define( 'IATO_MCP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'IATO_MCP_URL', plugin_dir_url( __FILE__ ) );
@@ -74,6 +74,7 @@ require_once IATO_MCP_DIR . 'includes/tools-selection.php';
 require_once IATO_MCP_DIR . 'includes/class-settings.php';
 require_once IATO_MCP_DIR . 'includes/class-setup-wizard.php';
 require_once IATO_MCP_DIR . 'includes/class-diagnostics.php';
+require_once IATO_MCP_DIR . 'includes/class-review-request.php';
 require_once IATO_MCP_DIR . 'includes/class-mcp-server.php';
 require_once IATO_MCP_DIR . 'includes/class-abilities.php';
 require_once IATO_MCP_DIR . 'includes/class-elementor-atomic.php';
@@ -168,6 +169,7 @@ function iato_mcp_init() {
 	IATO_MCP_Element_Cache_Guard::init();
 	IATO_MCP_Setup_Wizard::init();
 	IATO_MCP_Diagnostics::init();
+	IATO_MCP_Review_Request::init();
 	IATO_MCP_Abilities::init();
 	IATO_MCP_Page_CSS::init();
 	IATO_MCP_Page_Fonts::init();
