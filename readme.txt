@@ -1,4 +1,4 @@
-=== IATO MCP ===
+=== IATO MCP: Claude & ChatGPT for Elementor, Content & SEO ===
 Contributors: iatoai
 Tags: claude, chatgpt, mcp, ai agent, elementor
 Requires at least: 6.2
