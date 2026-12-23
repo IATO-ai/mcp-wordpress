@@ -75,6 +75,8 @@ final class IATO_Test_Connection_Store extends IATO_MCP_Connection_Store {
 			'publish_count'  => 0,
 			'busy_until'     => null,
 			'busy_token'     => null,
+			'refusal_mailed_day' => null,
+			'end_warned_at'  => null,
 		];
 	}
 
@@ -172,6 +174,30 @@ final class IATO_Test_Connection_Store extends IATO_MCP_Connection_Store {
 		if ( $day === ( $this->rows[ $connection_key ]['publish_day'] ?? null ) && $this->rows[ $connection_key ]['publish_count'] > 0 ) {
 			--$this->rows[ $connection_key ]['publish_count'];
 		}
+	}
+
+	public function claim_refusal_mail( string $connection_key, string $day ): bool {
+		if ( ! isset( $this->rows[ $connection_key ] ) || $day === $this->rows[ $connection_key ]['refusal_mailed_day'] ) {
+			return false;
+		}
+		return $this->change( $connection_key, [ 'refusal_mailed_day' => $day ] );
+	}
+
+	public function claim_end_warning( string $connection_key, string $at ): bool {
+		$row = $this->rows[ $connection_key ] ?? null;
+		if ( null === $row || null !== $row['end_warned_at'] || null !== $row['ended_at'] ) {
+			return false;
+		}
+		return $this->change( $connection_key, [ 'end_warned_at' => $at ] );
+	}
+
+	/** @var int[] What published_ids() answers from. */
+	public array $published = [];
+
+	public function published_ids( int $after, int $limit, array $types ): array {
+		$ids = array_values( array_filter( $this->published, static fn( int $id ): bool => $id > $after ) );
+		sort( $ids );
+		return array_slice( $ids, 0, $limit );
 	}
 
 	public function acquire_busy( string $connection_key, string $token, string $now, string $until ): bool {

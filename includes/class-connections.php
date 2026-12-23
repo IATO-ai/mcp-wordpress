@@ -301,12 +301,15 @@ class IATO_MCP_Connections {
 
 	/**
 	 * Does this password have limits? One with no preset yet does not: WordPress decides
-	 * what it may do, as before, and MCP refuses it. One whose policy cannot be read does.
+	 * what it may do, as before, and MCP refuses it. One whose policy cannot be read does,
+	 * and so does Full access with the link check on (1.25.0): WordPress's own REST API
+	 * would publish without it.
 	 */
 	public static function is_contained( string $uuid ): bool {
 		$read = self::read( 'application_password', self::key_for_password( $uuid ) );
 		if ( self::PROBLEM_NONE === $read['problem'] ) {
-			return IATO_MCP_Connection_Policy::FULL !== $read['policy']['preset'];
+			return IATO_MCP_Connection_Policy::FULL !== $read['policy']['preset']
+				|| IATO_MCP_Link_Check::OFF !== IATO_MCP_Connection_Policy::link_mode( $read['policy'] );
 		}
 		return self::PROBLEM_NO_PRESET !== $read['problem'];
 	}
@@ -350,5 +353,7 @@ class IATO_MCP_Connections {
 		}
 		$store->prune_ended( gmdate( 'Y-m-d H:i:s', time() - self::ENDED_DAYS * DAY_IN_SECONDS ) );
 		$store->prune_refusals( gmdate( 'Y-m-d H:i:s', time() - self::REFUSAL_DAYS * DAY_IN_SECONDS ), self::REFUSAL_ROWS );
+		// 1.25.0: the warning before an OAuth connection ends, to its email address.
+		IATO_MCP_Connection_Notices::warn_ending( IATO_MCP_Connections_Admin::connections(), time() );
 	}
 }

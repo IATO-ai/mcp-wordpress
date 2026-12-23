@@ -551,11 +551,24 @@ class IATO_MCP_Server {
 			return self::refuse_call( $name, $refusal );
 		}
 		$returned = false;
+		$held     = null;
 		try {
-			return self::run_handler( $name, $arguments, $returned );
+			$result = self::run_handler( $name, $arguments, $returned );
 		} finally {
-			IATO_MCP_Connection_Policy::end_call( $returned );
+			$held = IATO_MCP_Connection_Policy::end_call( $returned );
 		}
+		// 1.25.0: what the handler did was saved, as a draft. The answer says so, with
+		// what the handler answered, receipts included.
+		if ( null !== $held ) {
+			IATO_MCP_Connection_Policy::log( $name, $held );
+			$text = is_array( $result ) ? (string) ( $result['content'][0]['text'] ?? '' ) : '';
+			$then = '' !== $text ? json_decode( $text, true ) : null;
+			if ( is_array( $then ) ) {
+				$held = new WP_Error( $held->get_error_code(), $held->get_error_message(), (array) $held->get_error_data() + [ 'result' => $then ] );
+			}
+			return self::refusal( $held );
+		}
+		return $result;
 	}
 
 	/**

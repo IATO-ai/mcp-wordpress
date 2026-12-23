@@ -206,6 +206,42 @@ A preset only takes access away. The tool switches under **Tools** and the WordP
 - An Application Password with any preset but Full access works with IATO MCP only. WordPress's own REST API and XML-RPC refuse it, because the limits could not be applied there.
 - Connections that existed when you updated to 1.23.0 have Full access. After a new install, the site API key has Full access and every Application Password needs a preset. Updating to 1.23.1 changes no connection.
 
+**Link check and approved domains** (1.25.0)
+
+Each connection has a list of approved domains and a link check, on its detail view:
+
+| Link check | When the connection puts a post live with addresses that are not approved |
+|---|---|
+| **Off** (every connection starts with it) | The post is published. If the connection has an email address, the publish is emailed. |
+| **Notify** | The post is published, and the addresses are emailed. Suits an agent whose sources change often. |
+| **Hold** | The post stays a draft, and the addresses are emailed with a link to edit it. The AI client gets `connection_link_held`. Suits an agent with a fixed list of sources. |
+
+- The check runs whenever the connection puts a post, page or template live: `create_post` or `update_post` with a live status, a date that publishes it, or a rollback. It works the same for every preset, Full access included, and for OAuth, Application Passwords and the site API key.
+- A scheduled post is checked whenever the connection edits it, and again just before WordPress publishes it, if the connection created it. In hold mode it then stays a draft and you get the email.
+- An Application Password with Full access works on WordPress's own REST API and XML-RPC too, where the check cannot reach. With the link check on, it works with IATO MCP only, as a password with any other preset does.
+- It reads the post as it is saved: links, images and `srcset`, iframes and other embeds, forms, styles, block attributes, Elementor data, structured data, and addresses written in the text, including ones without `https://`. A link field holding `evil.example/x` counts as `http://evil.example/x`, because that is how WordPress prints it. Relative links and the site's own addresses always pass. An address it cannot read, such as `javascript:`, counts as not approved. `mailto:` and `tel:` addresses are not checked.
+- The site's own addresses are its home, WordPress and uploads addresses, with and without `www.`. Images served from a CDN under another host name count as outside: approve that host, or a developer can add it to the site's own hosts with the `iato_mcp_link_check_own_hosts` filter.
+- Write one domain per line, or separate them with commas. `example.com` approves that name only, not `www.example.com`. `*.example.com` approves every subdomain, but not `example.com` itself. A name that only starts like an approved one, such as `example.com.attacker.net`, is never approved.
+- **Find the domains published posts link to** reads your published posts and lists each outside domain with how many posts link to it. Nothing is ticked: tick the ones to approve, then save.
+- A held post that had no date of its own keeps none, so when you publish it, it gets the time you publish it. To publish it anyway, publish it in WordPress. To let the connection publish it, approve the domain or have the agent remove the link.
+- A published or private post is not checked again when an edit leaves it published or private. Making a private post public is checked. Under Drafts only and Publish and lock a live post is locked anyway.
+- If another plugin puts a post live during the call in a way the check could not stop, the post is taken back to a draft straight after, and page caches are cleared. Because it was live for a moment, it stays locked and counts towards the day's limit.
+- The plugin cannot know which pages an agent read. The approved list is the part it can enforce.
+- Not seen: links that a shortcode or another plugin adds when the page is displayed; links in menus; custom fields whose names start with `_`, other than the SEO, Elementor, redirect and product URL fields the check knows. A connection allowed unfiltered HTML (a filter, off by default) can add scripts, which can load anything.
+
+**Emails**
+
+Each connection can have an email address. It gets an email:
+
+- when the connection publishes a post, or a post it scheduled goes live, with any addresses that are not approved;
+- when the link check holds a post, with a link to edit it;
+- on the connection's first refused call each day;
+- 14 days before an OAuth connection ends, because a new approval is a new connection that cannot edit this one's posts.
+
+With the link check on and no address set, the link check emails go to the site's administration email (Settings → General). The emails name the post, its link and the addresses, never the post's content. Each dot in an address is written `[.]`, so that no mail program turns it into a link; the approved domains field accepts addresses written that way. Emails go out with `wp_mail()` after the AI client has its answer, so a site needs working mail (an SMTP plugin on most hosts). If an email could not be sent, the Connections tab says so until one goes out.
+
+Approving a client again keeps the earlier connection's link check, approved domains and email address. The preset is still chosen on the approval screen.
+
 This limits what a misled agent can do. It cannot tell whether a post is true, or what the agent does outside WordPress.
 
 ### Connected OAuth clients

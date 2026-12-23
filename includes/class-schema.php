@@ -25,7 +25,7 @@ class IATO_MCP_Schema {
 	public const OPTION = 'iato_mcp_schema_version';
 
 	/** The schema version this code expects. Bump when adding a step. */
-	public const VERSION = 9;
+	public const VERSION = 10;
 
 	/** Option describing a table problem. It exists only while there is one. */
 	public const HEALTH_OPTION = 'iato_mcp_schema_health';
@@ -69,6 +69,7 @@ class IATO_MCP_Schema {
 			7 => [ self::class, 'step_repair_tables' ],
 			8 => [ self::class, 'step_connections' ],
 			9 => [ self::class, 'step_oauth_approvers' ],
+			10 => [ self::class, 'step_connection_notices' ],
 		];
 	}
 
@@ -226,6 +227,14 @@ class IATO_MCP_Schema {
 	public static function step_oauth_approvers(): void {
 		self::repair();
 		IATO_MCP_OAuth_Store::backfill_approvers();
+	}
+
+	/**
+	 * 1.25.0: the connections table remembers the emails it has sent once: the day's
+	 * first refusal, and the warning before an OAuth connection ends.
+	 */
+	public static function step_connection_notices(): void {
+		self::repair();
 	}
 
 	// ── Table health ─────────────────────────────────────────────────────

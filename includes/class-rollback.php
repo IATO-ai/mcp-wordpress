@@ -98,14 +98,29 @@ class IATO_MCP_Rollback {
 			return self::error_response( 'before_value mismatch — rollback rejected', $change_id, 400 );
 		}
 
+		// 1.25.0: as a tools/call: a rollback that would put a post live goes through the
+		// link check.
+		$refusal = IATO_MCP_Connection_Policy::begin_call( 'rollback', [ 'change_id' => $change_id, 'dry_run' => $dry_run ] );
+		if ( null !== $refusal ) {
+			IATO_MCP_Connection_Policy::log( 'rollback', $refusal );
+			return $refusal;
+		}
 		IATO_MCP_Cache::begin();
-		$level = ob_get_level();
+		$level    = ob_get_level();
+		$returned = false;
+		$held     = null;
 		try {
-			$result = self::execute( $receipt, [ 'force' => $force, 'dry_run' => $dry_run ] );
+			$result   = self::execute( $receipt, [ 'force' => $force, 'dry_run' => $dry_run ] );
+			$returned = true;
 		} finally {
 			IATO_MCP_Server::close_buffers( $level );
+			$held = IATO_MCP_Connection_Policy::end_call( $returned );
 		}
 		$cache  = IATO_MCP_Cache::flush();
+		if ( null !== $held ) {
+			IATO_MCP_Connection_Policy::log( 'rollback', $held );
+			return $held;
+		}
 		if ( is_wp_error( $result ) ) {
 			$data = $result->get_error_data();
 			$data = is_array( $data ) ? $data : [];
