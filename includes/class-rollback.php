@@ -137,6 +137,10 @@ class IATO_MCP_Rollback {
 		if ( null !== $cache ) {
 			$result['cache'] = $cache;
 		}
+		// 1.26.0: as the rollback tool, one off the count for the review request.
+		if ( ! $dry_run ) {
+			IATO_MCP_Review_Request::rolled_back();
+		}
 
 		return new WP_REST_Response( IATO_MCP_Element_Cache_Guard::scrub( $result ), 200 );
 	}

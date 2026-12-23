@@ -4,7 +4,7 @@ Tags: claude, chatgpt, mcp, ai agent, elementor
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.25.0
+Stable tag: 1.26.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -310,6 +310,11 @@ Images over about 3 KB are sent in pieces with `media_upload_start`, `media_uplo
 
 == Changelog ==
 
+= 1.26.0 =
+* New: IATO MCP asks once for a review on WordPress.org, after it has made 10 changes over at least 7 days. It shows on the Dashboard and the IATO MCP settings page, and never again once answered.
+* New: Only administrators see it, and only the one who approved the connection in use when the plugin knows who that is. It never shows next to another IATO MCP notice, and it ends by itself 14 days after it first appears. `DISABLE_NAG_NOTICES` and the `iato_mcp_show_review_request` filter turn it off. Nothing about it is sent anywhere or told to the AI client.
+* Changed: The "Ready to Connect" setup notice no longer shows once an AI client has made its first change.
+
 = 1.25.0 =
 * New: Each connection has a list of approved domains and a link check: Off, Notify or Hold, under Settings > IATO MCP > Connections. When the connection puts a post live, the plugin reads the post as saved, including links, images, iframes and other embeds, forms, styles, Elementor data, structured data and addresses written in the text. Notify publishes and emails the addresses that are not approved. Hold keeps the post as a draft, emails the addresses with a link to review it, and answers the AI client with `connection_link_held`, which includes the change receipts. Relative links and the site's own addresses always pass, and an address that cannot be read counts as not approved. A scheduled post the connection created is checked again just before WordPress publishes it. Host names match exactly; `*.example.com` covers its subdomains only, so `example.com.attacker.net` is never approved. A dry run says when a post would be held.
 * New: "Find the domains published posts link to" on the Connections tab lists the domains your published posts link to, with how many posts link to each. Nothing is approved unless you tick it.
@@ -435,6 +440,9 @@ Images over about 3 KB are sent in pieces with `media_upload_start`, `media_uplo
 The changes in 1.17.0 and earlier are in [changelog.txt](https://plugins.trac.wordpress.org/browser/iato-mcp/trunk/changelog.txt).
 
 == Upgrade Notice ==
+
+= 1.26.0 =
+After 10 changes over at least 7 days, IATO MCP asks once for a review on WordPress.org. Any answer ends it for good.
 
 = 1.25.0 =
 Adds a link check and emails for each AI connection, under Settings > IATO MCP > Connections. Both are off until you turn them on, so existing connections work as before.

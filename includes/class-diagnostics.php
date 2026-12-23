@@ -252,6 +252,7 @@ CSS;
 		if ( null === IATO_MCP_Schema::health() && empty( IATO_MCP_Change_Receipt::failures()['count'] ) ) {
 			return;
 		}
+		IATO_MCP_Review_Request::another_notice();
 		?>
 		<div class="notice notice-warning">
 			<p>

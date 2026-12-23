@@ -330,6 +330,7 @@ final class IATO_MCP_Page_Script {
 		if ( $pending < 1 ) {
 			return;
 		}
+		IATO_MCP_Review_Request::another_notice();
 		/* translators: %d: number of scripts */
 		$text = sprintf( _n( '%d page script is waiting for approval.', '%d page scripts are waiting for approval.', $pending, 'iato-mcp' ), $pending );
 		echo '<div class="notice notice-warning"><p>' . esc_html( $text ) . ' <a href="' . esc_url( IATO_MCP_Page_Assets_Admin::url() ) . '">' . esc_html__( 'Review them', 'iato-mcp' ) . '</a></p></div>';

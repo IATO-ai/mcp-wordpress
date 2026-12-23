@@ -551,9 +551,10 @@ class IATO_MCP_Server {
 			return self::refuse_call( $name, $refusal );
 		}
 		$returned = false;
+		$changed  = false;
 		$held     = null;
 		try {
-			$result = self::run_handler( $name, $arguments, $returned );
+			$result = self::run_handler( $name, $arguments, $returned, $changed );
 		} finally {
 			$held = IATO_MCP_Connection_Policy::end_call( $returned );
 		}
@@ -568,6 +569,9 @@ class IATO_MCP_Server {
 			}
 			return self::refusal( $held );
 		}
+		// 1.26.0: one per call that changed something, for the review request. Never
+		// throws, prints or reaches the result.
+		IATO_MCP_Review_Request::after_call( $name, $arguments, $changed, $result );
 		return $result;
 	}
 
@@ -575,8 +579,10 @@ class IATO_MCP_Server {
 	 * Run a tool every check has passed.
 	 *
 	 * @param bool $returned Set to true unless the handler threw.
+	 * @param bool $changed  Set to true when the handler returned and left something for
+	 *                       the page caches, which is how a write is told from a no-op.
 	 */
-	private static function run_handler( string $name, array $arguments, bool &$returned ): array|WP_Error {
+	private static function run_handler( string $name, array $arguments, bool &$returned, bool &$changed ): array|WP_Error {
 		$handler = self::$tools[ $name ]['handler'];
 		// 1.15.0: what this call writes is purged from page caches below, whatever
 		// the outcome: an error result can follow a write that already happened.
@@ -613,6 +619,7 @@ class IATO_MCP_Server {
 			];
 		}
 
+		$changed = IATO_MCP_Cache::has_pending(); // finish() empties it
 		return is_array( $result ) ? IATO_MCP_Cache::finish( $name, $arguments, $result ) : $result;
 	}
 

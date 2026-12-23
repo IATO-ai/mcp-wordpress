@@ -71,6 +71,17 @@ final class UninstallTest extends TestCase {
 		$this->assertStringContainsString( '_transient_iato_mcp_page_css_ok_%', $sql, 'the cache of checked CSS goes' );
 	}
 
+	public function test_the_review_request_leaves_nothing(): void {
+		foreach ( IATO_MCP_Review_Request::OPTIONS as $option ) {
+			IATO_Test_Abilities_State::$options[ $option ] = 'x';
+		}
+		$this->run_uninstall();
+		foreach ( IATO_MCP_Review_Request::OPTIONS as $option ) {
+			$this->assertArrayNotHasKey( $option, IATO_Test_Abilities_State::$options, $option );
+		}
+		$this->assertCount( 5, IATO_MCP_Review_Request::OPTIONS );
+	}
+
 	public function test_page_scripts_go_with_their_approvals_and_setting(): void {
 		// The bootstrap's delete_option() removes from this table.
 		IATO_Test_Abilities_State::$options['iato_mcp_page_script_approvals'] = [ 5 => [ 'sha256' => 'x' ] ];

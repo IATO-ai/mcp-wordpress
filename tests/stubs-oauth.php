@@ -71,6 +71,10 @@ if ( ! function_exists( 'is_email' ) ) {
 }
 if ( ! function_exists( 'check_admin_referer' ) ) {
 	function check_admin_referer( string $action = '', string $name = '_wpnonce' ): int {
+		// 1.26.0: a test that wants a bad nonce sets this (and stubs wp_die(), as core dies).
+		if ( ! empty( $GLOBALS['iato_test_nonce_fails'] ) ) {
+			wp_die( 'The link you followed has expired.', '', [ 'response' => 403 ] );
+		}
 		return 1;
 	}
 }
